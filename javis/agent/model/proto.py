@@ -14,7 +14,6 @@ FinishKind = Literal["stop", "tool_calls", "max_tokens", "aborted", "error"]
 class _Proto(BaseModel):
     model_config = STRICT
 
-
 class TextBlock(_Proto):
     """A text block."""
 
@@ -51,7 +50,6 @@ ContentBlock = Annotated[
     TextBlock | ReasoningBlock | ToolCallBlock | ToolResultBlock,
     Field(discriminator="type", description="A chunk of a streamed model response"),
 ]
-
 
 # --------------------------------------------------------------------------- #
 # 用量

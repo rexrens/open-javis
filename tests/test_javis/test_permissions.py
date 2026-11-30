@@ -6,11 +6,11 @@ import asyncio
 
 import pytest
 
-from javis.app.backend_host import (
+from javis.app.tui.backend_host import (
     BackendHost,
     decide_permission,
 )
-from javis.app.runtime import build_runtime
+from javis.app.tui.runtime import build_runtime
 from tests.test_javis.fake_backend import FakeEngine
 
 # --- pure decision logic ---

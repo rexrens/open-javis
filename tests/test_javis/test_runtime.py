@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from javis.app.runtime import RuntimeBundle, build_runtime
+from javis.app.tui.runtime import RuntimeBundle, build_runtime
 from javis.contracts.harness import Harness
 from javis.session.session_storage import JavisSessionBackend
 from tests.test_javis.fake_backend import FakeEngine

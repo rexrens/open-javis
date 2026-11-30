@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from javis.app.runtime import RuntimeBundle, build_runtime
+from javis.app.tui.runtime import RuntimeBundle, build_runtime
 from javis.app.web import dsh_events as dsh
 from javis.contracts.types import (
     AgentError,

@@ -7,9 +7,9 @@ from __future__ import annotations
 
 import pytest
 
-from javis.app.backend_host import BackendHost
-from javis.app.runtime import build_runtime
-from javis.app.wire import BackendEvent
+from javis.app.tui.backend_host import BackendHost
+from javis.app.tui.runtime import build_runtime
+from javis.app.tui.wire import BackendEvent
 
 
 @pytest.fixture

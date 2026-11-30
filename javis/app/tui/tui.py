@@ -9,7 +9,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from javis.app.wire import BackendEvent, FrontendRequest, TranscriptItem
+from javis.app.tui.wire import BackendEvent, FrontendRequest, TranscriptItem
 from javis.commands.registry import CommandRegistry, create_default_command_registry
 from javis.session.state import AppState, AppStateStore
 

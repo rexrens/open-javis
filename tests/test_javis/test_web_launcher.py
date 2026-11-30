@@ -9,7 +9,7 @@ import pytest
 
 from javis.app.app import run_web_mode
 from javis.app.web.assets import load_assets
-from javis.app.web_launcher import (
+from javis.app.web.web_launcher import (
     TOKEN_ENV,
     _get_web_frontend_dir,
     _host_parts,
@@ -166,7 +166,7 @@ def test_assets_round_trip_through_the_fixture(tmp_path: Path):
 
 
 async def test_run_web_backend_wires_assets_runtime_and_token(tmp_path: Path, monkeypatch):
-    from javis.app.web_launcher import run_web_backend
+    from javis.app.web.web_launcher import run_web_backend
 
     write_assets(tmp_path)
     monkeypatch.setattr("javis.app.web_launcher._get_web_frontend_dir", lambda: tmp_path)

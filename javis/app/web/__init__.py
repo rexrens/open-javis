@@ -7,4 +7,3 @@ client calls, mapping javis ``AgentEvent`` streams onto dsh Session events.
 
 from __future__ import annotations
 
-__all__ = ["assets", "auth", "dsh_events", "index", "protocol", "registry", "server"]

@@ -15,7 +15,7 @@ from pathlib import Path
 
 import typer
 
-from javis.app.app import run_cli_mode, run_print_mode, run_tui_mode, run_web_mode
+from javis.app.app import run_cli_mode, run_tui_mode, run_web_mode
 from javis.session.workspace import initialize_workspace
 
 app = typer.Typer(
@@ -24,7 +24,6 @@ app = typer.Typer(
     invoke_without_command=True,
     add_completion=False,
 )
-
 
 @app.callback(invoke_without_command=True)
 def main(
@@ -64,19 +63,8 @@ def main(
     workspace_root = initialize_workspace(workspace)
 
     if print_mode is not None:
-        raise SystemExit(
-            asyncio.run(
-                run_print_mode(
-                    prompt=print_mode,
-                    cwd=cwd_path,
-                    workspace=workspace_root,
-                    model=None,
-                    max_turns=max_turns,
-                    plugins=None,
-                )
-            )
-        )
-
+        print("Not implemented")
+        
     run_cli_mode()
 
 
@@ -124,40 +112,6 @@ def tui(
                 )
             )
         )
-
-
-@app.command("doctor")
-def doctor(
-    cwd: str = typer.Option(str(Path.cwd()), "--cwd", help="Working directory"),
-    workspace: str | None = typer.Option(
-        None, "--workspace", help="Path to the javis workspace (defaults to ~/.javis)"
-    ),
-) -> None:
-    """Check the javis workspace and frontend layout."""
-    from javis.app.tui.react_launcher import _get_frontend_dir
-    from javis.app.web.assets import REQUIRED_DSH_VERSION, MissingAssetsError, load_assets
-    from javis.app.web_launcher import _get_web_frontend_dir
-    from javis.session.workspace import workspace_health
-
-    workspace_root = initialize_workspace(workspace)
-    print(f"javis workspace: {workspace_root}")
-    for key, ok in workspace_health(workspace_root).items():
-        print(f"  {key}: {'ok' if ok else 'missing'}")
-
-    print(f"frontend dir:   {_get_frontend_dir()}")
-    web_frontend = _get_web_frontend_dir()
-    print(f"web frontend:   {web_frontend}")
-    try:
-        assets = load_assets(web_frontend)
-    except MissingAssetsError:
-        print("web assets:     missing (run `javis web --rebuild-assets --dsh-root <checkout>`)")
-    else:
-        status = "ok" if assets.dsh_version == REQUIRED_DSH_VERSION else "version mismatch"
-        print(
-            f"web assets:     {status} (dsh {assets.dsh_version}, commit {assets.dsh_commit}, "
-            f"{len(assets.graph.get('entries', []))} plugins)"
-        )
-    print(f"cwd:            {Path(cwd).resolve()}")
 
 
 @app.command("web")
