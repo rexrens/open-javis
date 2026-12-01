@@ -65,7 +65,7 @@ def main(
     if print_mode is not None:
         print("Not implemented")
         
-    run_cli_mode()
+    run_cli_mode(cwd_path)
 
 
 @app.command("tui")

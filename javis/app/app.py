@@ -102,13 +102,13 @@ async def run_web_mode(
     )
 
 
-def run_cli_mode() -> None:
+def run_cli_mode(cwd:str) -> None:
     """
     运行CLImode
     """
     from javis.app.cli.cli import launch_cli
 
-    launch_cli()
+    launch_cli(cwd)
 
 
 __all__ = ["run_cli_mode", "run_tui_mode", "run_web_mode"]

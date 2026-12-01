@@ -1,24 +1,56 @@
+from __future__ import annotations
+
 import json
 
+import pytest
+
 from javis.agent.model.openai.openai_chat import OpenAIChat
-from javis.agent.model.proto import TextBlock, ToolCallBlock, ToolResultBlock
-from javis.agent.model.request import Message, ModelRequest
-from javis.agent.model.transport import ServerSentEvent
-from javis.harness.types import (
+from javis.agent.model.proto import (
+    BlockEnd,
+    BlockStart,
     FinishChunk,
-    MaxTokensFinish,
-    ReasoningDeltaChunk,
-    StopFinish,
-    TextDeltaChunk,
+    FinishReason,
+    ReasoningBlock,
+    ReasoningDelta,
+    TextBlock,
+    TextDelta,
     TokenUsage,
-    ToolCallDeltaChunk,
-    ToolCallsFinish,
+    ToolCallBlock,
+    ToolCallDelta,
+    ToolResultBlock,
     UsageChunk,
 )
+from javis.agent.model.request import Message, ModelRequest
+from javis.agent.model.transport import ServerSentEvent
+
+
+def _sse(payload: dict) -> ServerSentEvent:
+    return ServerSentEvent(data=json.dumps(payload))
 
 
 def _request(*messages: Message) -> ModelRequest:
     return ModelRequest(messages=list(messages))
+
+
+class FakeSyncTransport:
+    def __init__(self, events: list[ServerSentEvent]) -> None:
+        self.events = events
+        self.body: dict | None = None
+
+    def stream(self, _url, _headers, body):
+        self.body = body
+        yield from self.events
+
+
+class FakeAsyncTransport:
+    def __init__(self, events: list[ServerSentEvent]) -> None:
+        self.events = events
+        self.body: dict | None = None
+
+    async def astream(self, _url, _headers, body):
+        self.body = body
+        for event in self.events:
+            yield event
 
 
 def test_body_serializes_complete_multi_turn_history() -> None:
@@ -49,6 +81,7 @@ def test_body_serializes_complete_multi_turn_history() -> None:
     assert body["stop"] == ["END"]
     assert body["top_p"] == 0.9
     assert body["stream"] is True
+    assert body["stream_options"] == {"include_usage": True}
 
 
 def test_body_serializes_tool_definitions_calls_and_results() -> None:
@@ -74,7 +107,10 @@ def test_body_serializes_tool_definitions_calls_and_results() -> None:
                 "function": {
                     "name": "echo",
                     "description": "Return the supplied text.",
-                    "parameters": {"type": "object", "properties": {"text": {"type": "string"}}},
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"text": {"type": "string"}},
+                    },
                 },
             }
         ],
@@ -115,235 +151,372 @@ def test_headers_merge_custom_values_without_using_extra_body() -> None:
     assert "top_p" not in headers
 
 
-def test_sync_invoke_stream_serializes_complete_history() -> None:
-    model = OpenAIChat(model="test-model", api_key="test")
-    request = ModelRequest(
-        messages=[Message.user("hello"), Message.assistant("hi"), Message.user("again")]
+def test_invoke_stream_emits_block_boundaries_and_combined_content() -> None:
+    transport = FakeSyncTransport(
+        [
+            _sse(
+                {
+                    "choices": [
+                        {
+                            "delta": {"reasoning_content": "think"},
+                            "index": 0,
+                            "finish_reason": None,
+                        }
+                    ]
+                }
+            ),
+            _sse(
+                {
+                    "choices": [
+                        {
+                            "delta": {"content": "hello"},
+                            "index": 0,
+                            "finish_reason": None,
+                        }
+                    ]
+                }
+            ),
+            _sse(
+                {
+                    "choices": [
+                        {
+                            "delta": {"content": " world"},
+                            "index": 0,
+                            "finish_reason": "stop",
+                        }
+                    ],
+                    "usage": {
+                        "prompt_tokens": 10,
+                        "completion_tokens": 3,
+                        "prompt_tokens_details": {"cached_tokens": 4},
+                    },
+                }
+            ),
+            ServerSentEvent(data="[DONE]"),
+        ]
     )
-    request_body = {}
+    model = OpenAIChat(model="test-model", api_key="test")
+    model._transport = transport
 
-    class FakeTransport:
-        def stream(self, _url, _headers, body):
-            request_body.update(body)
-            if False:
-                yield
+    chunks = list(model.invoke_stream(_request(Message.user("hello"))))
 
-    model._transport = FakeTransport()
+    assert chunks == [
+        BlockStart(index=0, block_type="reasoning"),
+        ReasoningDelta(index=0, text="think"),
+        BlockEnd(index=0, block=ReasoningBlock(text="think")),
+        BlockStart(index=1, block_type="text"),
+        TextDelta(index=1, text="hello"),
+        TextDelta(index=1, text=" world"),
+        BlockEnd(index=1, block=TextBlock(text="hello world")),
+        UsageChunk(
+            usage=TokenUsage(
+                input_tokens=6,
+                output_tokens=3,
+                cache_read_tokens=4,
+            )
+        ),
+        FinishChunk(reason=FinishReason(kind="stop"), raw_reason="stop"),
+    ]
+    assert transport.body is not None
+    assert transport.body["stream_options"] == {"include_usage": True}
 
-    list(model.invoke_stream(request))
 
-    assert request_body["messages"] == [
-        {"role": "user", "content": "hello"},
-        {"role": "assistant", "content": "hi"},
-        {"role": "user", "content": "again"},
+def test_invoke_stream_aggregates_multiple_tool_calls_across_events() -> None:
+    transport = FakeSyncTransport(
+        [
+            _sse(
+                {
+                    "choices": [
+                        {
+                            "delta": {
+                                "tool_calls": [
+                                    {
+                                        "index": 2,
+                                        "id": "call_lookup",
+                                        "function": {
+                                            "name": "lookup",
+                                            "arguments": '{"query":',
+                                        },
+                                    },
+                                    {
+                                        "index": 4,
+                                        "id": "call_echo",
+                                        "function": {
+                                            "name": "echo",
+                                            "arguments": '{"text":"hi"}',
+                                        },
+                                    },
+                                ]
+                            },
+                            "index": 0,
+                            "finish_reason": None,
+                        }
+                    ]
+                }
+            ),
+            _sse(
+                {
+                    "choices": [
+                        {
+                            "delta": {
+                                "tool_calls": [
+                                    {
+                                        "index": 2,
+                                        "function": {"arguments": '"x"}'},
+                                    }
+                                ]
+                            },
+                            "index": 0,
+                            "finish_reason": "tool_calls",
+                        }
+                    ]
+                }
+            ),
+        ]
+    )
+    model = OpenAIChat(model="test-model", api_key="test")
+    model._transport = transport
+
+    chunks = list(model.invoke_stream(_request(Message.user("use tools"))))
+
+    assert chunks == [
+        BlockStart(index=0, block_type="tool-call"),
+        ToolCallDelta(
+            index=0,
+            id="call_lookup",
+            name="lookup",
+            arguments_delta='{"query":',
+        ),
+        BlockStart(index=1, block_type="tool-call"),
+        ToolCallDelta(
+            index=1,
+            id="call_echo",
+            name="echo",
+            arguments_delta='{"text":"hi"}',
+        ),
+        ToolCallDelta(index=0, id="", name=None, arguments_delta='"x"}'),
+        BlockEnd(
+            index=0,
+            block=ToolCallBlock(
+                id="call_lookup",
+                name="lookup",
+                arguments='{"query":"x"}',
+            ),
+        ),
+        BlockEnd(
+            index=1,
+            block=ToolCallBlock(
+                id="call_echo",
+                name="echo",
+                arguments='{"text":"hi"}',
+            ),
+        ),
+        FinishChunk(reason=FinishReason(kind="tool_calls"), raw_reason="tool_calls"),
     ]
 
 
-def test_translate_maps_openai_text_delta() -> None:
+@pytest.mark.parametrize(
+    ("wire_reason", "expected_kind"),
+    [
+        ("length", "max_tokens"),
+        ("tool_calls", "tool_calls"),
+        ("content_filter", "stop"),
+    ],
+)
+def test_translate_maps_finish_reasons(wire_reason: str, expected_kind: str) -> None:
     model = OpenAIChat(model="test-model", api_key="test")
-    chunk = ServerSentEvent(
-        data=json.dumps(
-            {
-                "choices": [
-                    {
-                        "delta": {"content": "hello"},
-                        "index": 0,
-                        "finish_reason": None,
-                    }
-                ]
-            }
-        )
+    model._transport = FakeSyncTransport(
+        [
+            _sse(
+                {
+                    "choices": [
+                        {
+                            "delta": {},
+                            "index": 0,
+                            "finish_reason": wire_reason,
+                        }
+                    ]
+                }
+            )
+        ]
     )
 
-    response = model._translate(chunk)
+    chunks = list(model.invoke_stream(_request(Message.user("hello"))))
 
-    assert response == TextDeltaChunk(index=0, text="hello")
+    assert chunks[-1] == FinishChunk(
+        reason=FinishReason(kind=expected_kind),
+        raw_reason=wire_reason,
+    )
 
 
-def test_translate_maps_openai_finish_reason() -> None:
+def test_invoke_collects_stream_into_model_response() -> None:
     model = OpenAIChat(model="test-model", api_key="test")
-    chunk = ServerSentEvent(
-        data=json.dumps(
-            {
-                "choices": [
-                    {
-                        "delta": {},
-                        "index": 0,
-                        "finish_reason": "length",
-                    }
-                ]
-            }
-        )
+    model._transport = FakeSyncTransport(
+        [
+            _sse(
+                {
+                    "choices": [
+                        {
+                            "delta": {"content": "hello"},
+                            "index": 0,
+                            "finish_reason": "stop",
+                        }
+                    ]
+                }
+            )
+        ]
     )
 
-    response = model._translate(chunk)
+    response = model.invoke(_request(Message.user("hello")))
 
-    assert response == FinishChunk(reason=MaxTokensFinish())
+    assert response.blocks == [TextBlock(text="hello")]
+    assert response.finish_reason == FinishReason(kind="stop")
 
 
-def test_translate_maps_openai_tool_call_finish_reason() -> None:
+async def test_ainvoke_stream_and_ainvoke_use_async_transport() -> None:
     model = OpenAIChat(model="test-model", api_key="test")
-    chunk = ServerSentEvent(
-        data=json.dumps(
-            {
-                "choices": [
-                    {
-                        "delta": {},
-                        "index": 0,
-                        "finish_reason": "tool_calls",
-                    }
-                ]
-            }
-        )
+    model._transport = FakeAsyncTransport(
+        [
+            _sse(
+                {
+                    "choices": [
+                        {
+                            "delta": {"content": "hello"},
+                            "index": 0,
+                            "finish_reason": "stop",
+                        }
+                    ]
+                }
+            )
+        ]
     )
 
-    response = model._translate(chunk)
+    chunks = [chunk async for chunk in model.ainvoke_stream(_request(Message.user("hello")))]
 
-    assert response == FinishChunk(reason=ToolCallsFinish())
+    assert [type(chunk) for chunk in chunks] == [
+        BlockStart,
+        TextDelta,
+        BlockEnd,
+        FinishChunk,
+    ]
 
-
-def test_translate_maps_openai_reasoning_delta() -> None:
-    model = OpenAIChat(model="test-model", api_key="test")
-    chunk = ServerSentEvent(
-        data=json.dumps(
-            {
-                "choices": [
-                    {
-                        "delta": {"reasoning_content": "thinking"},
-                        "index": 0,
-                        "finish_reason": None,
-                    }
-                ]
-            }
-        )
+    model._transport = FakeAsyncTransport(
+        [
+            _sse(
+                {
+                    "choices": [
+                        {
+                            "delta": {"content": "async"},
+                            "index": 0,
+                            "finish_reason": "stop",
+                        }
+                    ]
+                }
+            )
+        ]
     )
+    response = await model.ainvoke(_request(Message.user("hello")))
 
-    response = model._translate(chunk)
-
-    assert response == ReasoningDeltaChunk(index=0, text="thinking")
-
-
-def test_translate_maps_openai_tool_call_delta() -> None:
-    model = OpenAIChat(model="test-model", api_key="test")
-    chunk = ServerSentEvent(
-        data=json.dumps(
-            {
-                "choices": [
-                    {
-                        "delta": {
-                            "tool_calls": [
-                                {
-                                    "index": 2,
-                                    "id": "call_123",
-                                    "function": {
-                                        "name": "lookup",
-                                        "arguments": '{"query":',
-                                    },
-                                }
-                            ]
-                        },
-                        "index": 0,
-                        "finish_reason": None,
-                    }
-                ]
-            }
-        )
-    )
-
-    response = model._translate(chunk)
-
-    assert response == ToolCallDeltaChunk(
-        index=2,
-        id="call_123",
-        name="lookup",
-        arguments_delta='{"query":',
-    )
-
-
-def test_translate_maps_openai_usage_with_cache_tokens() -> None:
-    model = OpenAIChat(model="test-model", api_key="test")
-    chunk = ServerSentEvent(
-        data=json.dumps(
-            {
-                "choices": [],
-                "usage": {
-                    "prompt_tokens": 100,
-                    "completion_tokens": 20,
-                    "prompt_tokens_details": {"cached_tokens": 40},
-                    "completion_tokens_details": {"reasoning_tokens": 5},
-                },
-            }
-        )
-    )
-
-    response = model._translate(chunk)
-
-    assert response == UsageChunk(
-        usage=TokenUsage(
-            input_tokens=60,
-            output_tokens=20,
-            cache_read_tokens=40,
-            reasoning_tokens=5,
-        )
-    )
+    assert response.blocks == [TextBlock(text="async")]
+    assert response.finish_reason == FinishReason(kind="stop")
 
 
 async def test_ainvoke_stream_skips_done_marker() -> None:
     model = OpenAIChat(model="test-model", api_key="test")
-
-    class FakeTransport:
-        async def astream(self, *_args, **_kwargs):
-            yield ServerSentEvent(
-                data=json.dumps(
-                    {
-                        "choices": [
-                            {
-                                "delta": {"content": "hello"},
-                                "index": 0,
-                                "finish_reason": None,
-                            }
-                        ]
-                    }
-                )
-            )
-            yield ServerSentEvent(
-                data=json.dumps(
-                    {
-                        "choices": [
-                            {
-                                "delta": {},
-                                "index": 0,
-                                "finish_reason": "stop",
-                            }
-                        ]
-                    }
-                )
-            )
-            yield ServerSentEvent(data="[DONE]")
-
-    model._transport = FakeTransport()
+    model._transport = FakeAsyncTransport(
+        [
+            _sse(
+                {
+                    "choices": [
+                        {
+                            "delta": {"content": "hello"},
+                            "index": 0,
+                            "finish_reason": None,
+                        }
+                    ]
+                }
+            ),
+            _sse(
+                {
+                    "choices": [
+                        {
+                            "delta": {},
+                            "index": 0,
+                            "finish_reason": "stop",
+                        }
+                    ]
+                }
+            ),
+            ServerSentEvent(data="[DONE]"),
+        ]
+    )
 
     chunks = [chunk async for chunk in model.ainvoke_stream(_request(Message.user("hello")))]
 
-    assert chunks == [
-        TextDeltaChunk(index=0, text="hello"),
-        FinishChunk(reason=StopFinish()),
+    assert chunks[-1] == FinishChunk(reason=FinishReason(kind="stop"), raw_reason="stop")
+
+
+def test_usage_after_finish_is_emitted_before_terminal_finish_chunk() -> None:
+    model = OpenAIChat(model="test-model", api_key="test")
+    model._transport = FakeSyncTransport(
+        [
+            _sse(
+                {
+                    "choices": [
+                        {
+                            "delta": {"content": "hello"},
+                            "index": 0,
+                            "finish_reason": "stop",
+                        }
+                    ]
+                }
+            ),
+            _sse(
+                {
+                    "choices": [],
+                    "usage": {
+                        "prompt_tokens": 8,
+                        "completion_tokens": 2,
+                        "prompt_tokens_details": {"cached_tokens": 3},
+                    },
+                }
+            ),
+            ServerSentEvent(data="[DONE]"),
+        ]
+    )
+
+    chunks = list(model.invoke_stream(_request(Message.user("hello"))))
+
+    assert chunks[-2:] == [
+        UsageChunk(
+            usage=TokenUsage(
+                input_tokens=5,
+                output_tokens=2,
+                cache_read_tokens=3,
+            )
+        ),
+        FinishChunk(reason=FinishReason(kind="stop"), raw_reason="stop"),
     ]
 
 
-async def test_ainvoke_stream_requests_server_sent_events() -> None:
+def test_invoke_stream_synthesizes_stop_when_stream_ends_without_finish() -> None:
     model = OpenAIChat(model="test-model", api_key="test")
-    request_body = {}
+    model._transport = FakeSyncTransport(
+        [
+            _sse(
+                {
+                    "choices": [
+                        {
+                            "delta": {"content": "hello"},
+                            "index": 0,
+                            "finish_reason": None,
+                        }
+                    ]
+                }
+            )
+        ]
+    )
 
-    class FakeTransport:
-        async def astream(self, _url, _headers, body):
-            request_body.update(body)
-            if False:
-                yield
+    chunks = list(model.invoke_stream(_request(Message.user("hello"))))
 
-    model._transport = FakeTransport()
-
-    [chunk async for chunk in model.ainvoke_stream(_request(Message.user("hello")))]
-
-    assert request_body["stream"] is True
-    assert request_body["messages"] == [{"role": "user", "content": "hello"}]
+    assert chunks[-1] == FinishChunk(reason=FinishReason(kind="stop"))

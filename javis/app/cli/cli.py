@@ -201,8 +201,8 @@ def _create_ui(
 
 
 # --------------------------------------------------------------------------- entrypoint
-def launch_cli() -> None:
-    ui = _create_ui()
+def launch_cli(workspace: str) -> None:
+    ui = _create_ui(workspace = Path(workspace).resolve() )
 
     async def reply(prompt: str) -> None:
         # xli calls the prompt handler with only the prompt string, so we close over

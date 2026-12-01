@@ -21,22 +21,43 @@ from javis.agent.agent.protocol import (
     TurnEndEvent,
     TurnStartEvent,
 )
+from javis.agent.context.session.session import (
+    LocalJSONLStorage,
+    MessageRecord,
+    Session,
+    StepEnd,
+    StepStart,
+    TurnEnd,
+    TurnStart,
+)
+from javis.agent.context.session.session import (
+    Message as StoredMessage,
+)
+from javis.agent.context.session.session import (
+    TextBlock as StoredTextBlock,
+)
+from javis.agent.context.session.session import (
+    ToolCallBlock as StoredToolCallBlock,
+)
 from javis.agent.model.model import Model
-from javis.agent.model.proto import ToolCallBlock, ToolResultBlock
+from javis.agent.model.proto import (
+    BlockEnd,
+    BlockStart,
+    FinishChunk,
+    FinishReason,
+    ReasoningDelta,
+    StreamChunk,
+    TextBlock,
+    TextDelta,
+    TokenUsage,
+    ToolCallBlock,
+    ToolCallDelta,
+    ToolResultBlock,
+    UsageChunk,
+)
 from javis.agent.model.request import Message, ModelRequest
 from javis.agent.model.response import ModelResponse
 from javis.agent.tools.base import BaseTool, ToolCallResult, ToolExecutionContext, ToolRegister
-from javis.harness.types import (
-    FinishChunk,
-    ReasoningDeltaChunk,
-    StopFinish,
-    StreamChunk,
-    TextDeltaChunk,
-    TokenUsage,
-    ToolCallDeltaChunk,
-    ToolCallsFinish,
-    UsageChunk,
-)
 
 
 class ScriptedModel(Model):
@@ -113,16 +134,20 @@ class ErrorResultTool(BaseTool):
 
 
 @pytest.mark.asyncio
-async def test_run_without_tool_calls_uses_one_step_and_records_history() -> None:
+async def test_run_without_tool_calls_uses_one_step_and_records_history(
+    tmp_path: Path,
+) -> None:
     model = ScriptedModel(
         [
             [
-                TextDeltaChunk(index=0, text="hello"),
-                FinishChunk(reason=StopFinish()),
+                BlockStart(index=0, block_type="text"),
+                TextDelta(index=0, text="hello"),
+                BlockEnd(index=0, block=TextBlock(text="hello")),
+                FinishChunk(reason=FinishReason(kind="stop")),
             ]
         ]
     )
-    agent = BaseReactAgent(model=model, tools=ToolRegister())
+    agent = BaseReactAgent(model=model, tools=ToolRegister(), workspace=tmp_path)
 
     events = [event async for event in agent.run("hi")]
 
@@ -140,25 +165,29 @@ async def test_run_without_tool_calls_uses_one_step_and_records_history() -> Non
 
 
 @pytest.mark.asyncio
-async def test_run_executes_tool_and_uses_another_step_for_final_answer() -> None:
+async def test_run_executes_multiple_tools_and_uses_another_step(
+    tmp_path: Path,
+) -> None:
     model = ScriptedModel(
         [
             [
-                TextDeltaChunk(index=0, text="checking"),
-                ToolCallDeltaChunk(index=0, id="call_1", name="echo", arguments_delta='{"text":'),
-                ToolCallDeltaChunk(index=0, id="", arguments_delta='"hi"}'),
-                FinishChunk(reason=ToolCallsFinish()),
+                TextDelta(index=0, text="checking"),
+                ToolCallDelta(index=0, id="call_1", name="echo", arguments_delta='{"text":'),
+                ToolCallDelta(index=1, id="call_2", name="echo", arguments_delta='{"text":'),
+                ToolCallDelta(index=0, id="", arguments_delta='"hi"}'),
+                ToolCallDelta(index=1, id="", arguments_delta='"bye"}'),
+                FinishChunk(reason=FinishReason(kind="tool_calls")),
             ],
             [
-                TextDeltaChunk(index=0, text="done"),
-                FinishChunk(reason=StopFinish()),
+                TextDelta(index=0, text="done"),
+                FinishChunk(reason=FinishReason(kind="stop")),
             ],
         ]
     )
     tool = EchoTool()
     tools = ToolRegister()
     tools.register(tool)
-    agent = BaseReactAgent(model=model, tools=tools)
+    agent = BaseReactAgent(model=model, tools=tools, workspace=tmp_path)
 
     events = [event async for event in agent.run("use echo")]
 
@@ -168,42 +197,45 @@ async def test_run_executes_tool_and_uses_another_step_for_final_answer() -> Non
         TextDeltaEvent,
         ToolCallStartEvent,
         ToolCallEndEvent,
+        ToolCallStartEvent,
+        ToolCallEndEvent,
         StepEndEvent,
         StepStartEvent,
         TextDeltaEvent,
         StepEndEvent,
         TurnEndEvent,
     ]
-    assert events[3].data == {
-        "id": "call_1",
-        "name": "echo",
-        "arguments": {"text": "hi"},
-    }
-    assert events[4].data == {
-        "id": "call_1",
-        "name": "echo",
-        "output": "hi",
-        "is_error": False,
-    }
-    assert tool.contexts[0].cwd == Path.cwd()
-    assert model.requests[0].tools == [tool.to_openai_tool()]
-    assert isinstance(agent.history[1].content[1], ToolCallBlock)
-    assert model.requests[1].messages == agent.history[:3]
+    assert [event.data for event in events if isinstance(event, ToolCallStartEvent)] == [
+        {"id": "call_1", "name": "echo", "arguments": {"text": "hi"}},
+        {"id": "call_2", "name": "echo", "arguments": {"text": "bye"}},
+    ]
+    assert len([block for block in agent.history[1].content if isinstance(block, ToolCallBlock)]) == 2
+    assert len([message for message in agent.history if message.role == "tool"]) == 2
+    assert model.requests[1].messages == agent.history[:4]
 
 
 @pytest.mark.asyncio
-async def test_run_maps_reasoning_and_accumulates_token_usage() -> None:
+async def test_run_maps_workspace_reasoning_and_token_usage(tmp_path: Path) -> None:
     model = ScriptedModel(
         [
             [
-                ReasoningDeltaChunk(index=0, text="think"),
-                TextDeltaChunk(index=1, text="answer"),
-                UsageChunk(usage=TokenUsage(input_tokens=3, output_tokens=2)),
-                FinishChunk(reason=StopFinish()),
+                ReasoningDelta(index=0, text="think"),
+                TextDelta(index=1, text="answer"),
+                UsageChunk(
+                    usage=TokenUsage(
+                        input_tokens=3,
+                        output_tokens=2,
+                        cache_read_tokens=4,
+                    )
+                ),
+                FinishChunk(reason=FinishReason(kind="stop")),
             ]
         ]
     )
-    agent = BaseReactAgent(model=model, tools=ToolRegister())
+    tool = EchoTool()
+    tools = ToolRegister()
+    tools.register(tool)
+    agent = BaseReactAgent(model=model, tools=tools, workspace=tmp_path)
 
     events = [event async for event in agent.run("hi")]
 
@@ -218,7 +250,8 @@ async def test_run_maps_reasoning_and_accumulates_token_usage() -> None:
         TurnEndEvent,
     ]
     assert events[3].data == {"text": "think"}
-    assert agent.tokens == 5
+    assert agent.tokens == 9
+    assert agent._cwd == tmp_path
 
 
 @pytest.mark.parametrize(
@@ -232,27 +265,28 @@ async def test_run_maps_reasoning_and_accumulates_token_usage() -> None:
 async def test_run_reports_tool_error_and_continues_to_next_step(
     tool: BaseTool,
     expected_error: str,
+    tmp_path: Path,
 ) -> None:
     model = ScriptedModel(
         [
             [
-                ToolCallDeltaChunk(
+                ToolCallDelta(
                     index=0,
                     id="call_1",
                     name=tool.name,
                     arguments_delta="{}",
                 ),
-                FinishChunk(reason=ToolCallsFinish()),
+                FinishChunk(reason=FinishReason(kind="tool_calls")),
             ],
             [
-                TextDeltaChunk(index=0, text="recovered"),
-                FinishChunk(reason=StopFinish()),
+                TextDelta(index=0, text="recovered"),
+                FinishChunk(reason=FinishReason(kind="stop")),
             ],
         ]
     )
     tools = ToolRegister()
     tools.register(tool)
-    agent = BaseReactAgent(model=model, tools=tools)
+    agent = BaseReactAgent(model=model, tools=tools, workspace=tmp_path)
 
     events = [event async for event in agent.run("fail once")]
 
@@ -264,3 +298,154 @@ async def test_run_reports_tool_error_and_continues_to_next_step(
     assert tool_result.content == expected_error
     assert tool_result.is_error is True
     assert isinstance(events[-1], TurnEndEvent)
+    stored = Session.open(agent._session.storage, agent._session.id)
+    stored_result = next(
+        message for message in stored.messages() if message.role == "tool_result"
+    )
+    assert stored_result.role == "tool_result"
+    assert stored_result.call_id == "call_1"
+    assert stored_result.name == tool.name
+    assert stored_result.is_error is True
+
+
+@pytest.mark.parametrize("finish_kind", ["error", "max_tokens", "aborted"])
+@pytest.mark.asyncio
+async def test_run_stops_on_terminal_finish_without_looping(
+    finish_kind: str,
+    tmp_path: Path,
+) -> None:
+    model = ScriptedModel(
+        [
+            [
+                TextDelta(index=0, text="partial"),
+                FinishChunk(
+                    reason=FinishReason(
+                        kind=finish_kind,
+                        failure=(
+                            {"message": "failed"}
+                            if finish_kind in {"error", "aborted"}
+                            else None
+                        ),
+                    )
+                ),
+            ]
+        ]
+    )
+    agent = BaseReactAgent(model=model, tools=ToolRegister(), workspace=tmp_path)
+
+    events = [event async for event in agent.run("stop")]
+
+    assert len(model.requests) == 1
+    assert isinstance(events[-1], TurnEndEvent)
+    assert agent.history[-1] == Message.assistant("partial")
+    stored = Session.open(agent._session.storage, agent._session.id)
+    assert isinstance(stored.records[-1], TurnEnd)
+    assert stored.records[-1].reason == {
+        "error": "error",
+        "max_tokens": "max_token",
+        "aborted": "aborted",
+    }[finish_kind]
+
+
+@pytest.mark.asyncio
+async def test_init_creates_local_jsonl_session(tmp_path: Path) -> None:
+    agent = BaseReactAgent(
+        model=ScriptedModel([]),
+        tools=ToolRegister(),
+        workspace=tmp_path,
+    )
+
+    assert isinstance(agent._session, Session)
+    assert isinstance(agent._session.storage, LocalJSONLStorage)
+    assert agent._session.header.cwd == str(tmp_path)
+    assert agent._session.header.model == "unknown:scripted"
+    assert (
+        tmp_path / ".javis" / "sessions" / f"{agent._session.id}.jsonl"
+    ).is_file()
+
+
+@pytest.mark.asyncio
+async def test_run_persists_turn_steps_messages_and_tool_results(
+    tmp_path: Path,
+) -> None:
+    model = ScriptedModel(
+        [
+            [
+                TextDelta(index=0, text="checking"),
+                ToolCallDelta(
+                    index=0,
+                    id="call_1",
+                    name="echo",
+                    arguments_delta='{"text":"hi"}',
+                ),
+                ToolCallDelta(
+                    index=1,
+                    id="call_2",
+                    name="echo",
+                    arguments_delta='{"text":"bye"}',
+                ),
+                FinishChunk(reason=FinishReason(kind="tool_calls")),
+            ],
+            [
+                TextDelta(index=0, text="done"),
+                FinishChunk(reason=FinishReason(kind="stop")),
+            ],
+        ]
+    )
+    tools = ToolRegister()
+    tools.register(EchoTool())
+    agent = BaseReactAgent(model=model, tools=tools, workspace=tmp_path)
+
+    _ = [event async for event in agent.run("use echo")]
+
+    stored = Session.open(agent._session.storage, agent._session.id)
+    assert [type(record) for record in stored.records] == [
+        TurnStart,
+        MessageRecord,
+        StepStart,
+        MessageRecord,
+        MessageRecord,
+        MessageRecord,
+        StepEnd,
+        StepStart,
+        MessageRecord,
+        StepEnd,
+        TurnEnd,
+    ]
+    assert stored.messages() == [
+        StoredMessage(role="user", content=(StoredTextBlock(text="use echo"),)),
+        StoredMessage(
+            role="assistant",
+            content=(
+                StoredTextBlock(text="checking"),
+                StoredToolCallBlock(
+                    call_id="call_1",
+                    name="echo",
+                    arguments={"text": "hi"},
+                ),
+                StoredToolCallBlock(
+                    call_id="call_2",
+                    name="echo",
+                    arguments={"text": "bye"},
+                ),
+            ),
+        ),
+        StoredMessage(
+            role="tool_result",
+            content=(StoredTextBlock(text="hi"),),
+            call_id="call_1",
+            name="echo",
+        ),
+        StoredMessage(
+            role="tool_result",
+            content=(StoredTextBlock(text="bye"),),
+            call_id="call_2",
+            name="echo",
+        ),
+        StoredMessage(
+            role="assistant",
+            content=(StoredTextBlock(text="done"),),
+        ),
+    ]
+    assert isinstance(stored.records[-1], TurnEnd)
+    assert stored.records[-1].reason == "complete"
