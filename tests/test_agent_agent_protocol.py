@@ -10,7 +10,7 @@ from javis.agent.agent.protocol import (
     ReasoningDeltaEvent,
     ReasoningEndEvent,
     ReasoningStartEvent,
-    SessionEvent,
+    AgentEvent,
     StepEndEvent,
     StepStartEvent,
     TextDeltaEvent,
@@ -61,7 +61,7 @@ def test_session_event_discriminates_and_round_trips(
     event = event_class(**fields)
     payload: Any = event.model_dump(mode="json")
 
-    restored = TypeAdapter(SessionEvent).validate_python(payload)
+    restored = TypeAdapter(AgentEvent).validate_python(payload)
 
     assert event.type == event_type
     assert isinstance(restored, event_class)

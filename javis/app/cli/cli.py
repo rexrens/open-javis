@@ -20,7 +20,7 @@ from javis.agent.agent.protocol import (
     ReasoningDeltaEvent,
     ReasoningEndEvent,
     ReasoningStartEvent,
-    SessionEvent,
+    AgentEvent,
     TextDeltaEvent,
     ToolCallEndEvent,
     ToolCallErrorEvent,
@@ -56,7 +56,7 @@ def _sync_status(ui: xli.UI[Context]) -> None:
 async def _render_turn(
     ui: xli.UI[Context],
     ctx: Context,
-    events: AsyncIterator[SessionEvent],
+    events: AsyncIterator[AgentEvent],
 ) -> None:
     """Render one agent turn, preserving the model's real streaming boundaries."""
     output: xli.Streaming | None = None

@@ -5,10 +5,10 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 
 from javis.agent.agent.protocol import (
+    AgentEvent,
     ReasoningDeltaEvent,
     ReasoningEndEvent,
     ReasoningStartEvent,
-    SessionEvent,
     StepEndEvent,
     StepStartEvent,
     TextDeltaEvent,
@@ -57,7 +57,7 @@ class BaseReactAgent:
 
     ``run()`` consumes ``Model.ainvoke_stream()`` and forwards each model delta as a
     session event. A turn contains one or more steps; tool calls are executed and
-    appended to history before the next model step starts.
+    persisted to the session before the next model step starts.
     """
 
     def __init__(
@@ -71,7 +71,6 @@ class BaseReactAgent:
         self.tokens = 0
         self.model = model
         self.persona = persona
-        self.history: list[Message] = []
         self.turn = 0
         self.tools = tools
         self.max_steps = max_steps
@@ -88,11 +87,10 @@ class BaseReactAgent:
         self._seq += 1
         return self._seq
 
-    async def run(self, prompt: str) -> AsyncIterator[SessionEvent]:
+    async def run(self, prompt: str) -> AsyncIterator[AgentEvent]:
         self.turn += 1
         self._session.start_turn()
         user_message = Message.user(prompt)
-        self.history.append(user_message)
         self._persist_message(user_message)
 
         yield TurnStartEvent(
@@ -110,7 +108,10 @@ class BaseReactAgent:
             reasoning_open = False
             finish_kind: FinishKind = "stop"
 
-            request = ModelRequest(messages=self.history, tools=self.tools.schemas())
+            request = ModelRequest(
+                messages=self._model_messages(),
+                tools=self.tools.schemas(),
+            )
             async for chunk in self.model.ainvoke_stream(request):
                 if isinstance(chunk, ReasoningDelta):
                     if not reasoning_open:
@@ -195,10 +196,9 @@ class BaseReactAgent:
                 )
             )
         message = Message(role="assistant", content=content)
-        self.history.append(message)
         self._persist_message(message)
 
-    async def _run_tool(self, call: dict[str, str]) -> AsyncIterator[SessionEvent]:
+    async def _run_tool(self, call: dict[str, str]) -> AsyncIterator[AgentEvent]:
         call_id = call["id"]
         name = call["name"]
         raw_arguments = call["arguments"] or "{}"
@@ -283,7 +283,6 @@ class BaseReactAgent:
                 )
             ],
         )
-        self.history.append(message)
         self._persist_message(message, tool_name=name)
 
     @staticmethod
@@ -296,6 +295,46 @@ class BaseReactAgent:
 
     def _persist_message(self, message: Message, *, tool_name: str | None = None) -> None:
         self._session.add_message(self._to_session_message(message, tool_name=tool_name))
+
+    def _model_messages(self) -> list[Message]:
+        return [
+            self._from_session_message(message) for message in self._session.messages()
+        ]
+
+    @staticmethod
+    def _from_session_message(message: SessionMessage) -> Message:
+        if message.role == "tool_result":
+            text_blocks = [
+                block.text
+                for block in message.content
+                if isinstance(block, SessionTextBlock)
+            ]
+            result = ToolResultBlock(
+                tool_call_id=message.call_id or "",
+                content="".join(text_blocks),
+                is_error=message.is_error,
+            )
+            return Message(role="tool", content=[result])
+
+        content: list[ContentBlock] = []
+        for block in message.content:
+            if isinstance(block, SessionTextBlock):
+                content.append(TextBlock(text=block.text))
+            elif isinstance(block, SessionReasoningBlock):
+                content.append(ReasoningBlock(text=block.text))
+            elif isinstance(block, SessionToolCallBlock):
+                content.append(
+                    ToolCallBlock(
+                        id=block.call_id,
+                        name=block.name,
+                        arguments=json.dumps(
+                            block.arguments,
+                            ensure_ascii=False,
+                            separators=(",", ":"),
+                        ),
+                    )
+                )
+        return Message(role=message.role, content=content)
 
     @staticmethod
     def _to_session_message(

@@ -93,7 +93,7 @@ class TextDeltaEvent(_SessionEvent):
     data: JsonObject = Field(default_factory=dict)
 
 
-SessionEvent = Annotated[
+AgentEvent = Annotated[
     TurnStartEvent
     | TurnEndEvent
     | StepStartEvent
@@ -117,7 +117,7 @@ __all__ = [
     "ReasoningDeltaEvent",
     "ReasoningEndEvent",
     "ReasoningStartEvent",
-    "SessionEvent",
+    "AgentEvent",
     "StepEndEvent",
     "StepStartEvent",
     "TextDeltaEvent",

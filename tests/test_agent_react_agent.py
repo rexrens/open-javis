@@ -134,7 +134,7 @@ class ErrorResultTool(BaseTool):
 
 
 @pytest.mark.asyncio
-async def test_run_without_tool_calls_uses_one_step_and_records_history(
+async def test_run_without_tool_calls_uses_one_step_and_records_session_messages(
     tmp_path: Path,
 ) -> None:
     model = ScriptedModel(
@@ -161,7 +161,39 @@ async def test_run_without_tool_calls_uses_one_step_and_records_history(
     assert events[0].data == {"turn": 1, "prompt": "hi"}
     assert events[2].data == {"text": "hello"}
     assert model.requests[0].messages == [Message.user("hi")]
-    assert agent.history == [Message.user("hi"), Message.assistant("hello")]
+    stored = Session.open(agent._session.storage, agent._session.id)
+    assert stored.messages() == [
+        StoredMessage(role="user", content=(StoredTextBlock(text="hi"),)),
+        StoredMessage(role="assistant", content=(StoredTextBlock(text="hello"),)),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_model_requests_use_session_messages_as_context(
+    tmp_path: Path,
+) -> None:
+    model = ScriptedModel(
+        [
+            [
+                TextDelta(index=0, text="continued"),
+                FinishChunk(reason=FinishReason(kind="stop")),
+            ]
+        ]
+    )
+    agent = BaseReactAgent(model=model, tools=ToolRegister(), workspace=tmp_path)
+    agent._session.add_message(
+        StoredMessage(
+            role="user",
+            content=(StoredTextBlock(text="earlier context"),),
+        )
+    )
+
+    _ = [event async for event in agent.run("next prompt")]
+
+    assert model.requests[0].messages == [
+        Message.user("earlier context"),
+        Message.user("next prompt"),
+    ]
 
 
 @pytest.mark.asyncio
@@ -209,9 +241,41 @@ async def test_run_executes_multiple_tools_and_uses_another_step(
         {"id": "call_1", "name": "echo", "arguments": {"text": "hi"}},
         {"id": "call_2", "name": "echo", "arguments": {"text": "bye"}},
     ]
-    assert len([block for block in agent.history[1].content if isinstance(block, ToolCallBlock)]) == 2
-    assert len([message for message in agent.history if message.role == "tool"]) == 2
-    assert model.requests[1].messages == agent.history[:4]
+    assert model.requests[1].messages == [
+        Message.user("use echo"),
+        Message(
+            role="assistant",
+            content=[
+                TextBlock(text="checking"),
+                ToolCallBlock(id="call_1", name="echo", arguments='{"text":"hi"}'),
+                ToolCallBlock(id="call_2", name="echo", arguments='{"text":"bye"}'),
+            ],
+        ),
+        Message(
+            role="tool",
+            content=[
+                ToolResultBlock(tool_call_id="call_1", content="hi", is_error=False)
+            ],
+        ),
+        Message(
+            role="tool",
+            content=[
+                ToolResultBlock(tool_call_id="call_2", content="bye", is_error=False)
+            ],
+        ),
+    ]
+    stored = Session.open(agent._session.storage, agent._session.id)
+    stored_assistant = stored.messages()[1]
+    assert len(
+        [
+            block
+            for block in stored_assistant.content
+            if isinstance(block, StoredToolCallBlock)
+        ]
+    ) == 2
+    assert len(
+        [message for message in stored.messages() if message.role == "tool_result"]
+    ) == 2
 
 
 @pytest.mark.asyncio
@@ -292,11 +356,6 @@ async def test_run_reports_tool_error_and_continues_to_next_step(
 
     error_event = next(event for event in events if isinstance(event, ToolCallErrorEvent))
     assert error_event.data["error"] == expected_error
-    tool_result = agent.history[2].content[0]
-    assert isinstance(tool_result, ToolResultBlock)
-    assert tool_result.tool_call_id == "call_1"
-    assert tool_result.content == expected_error
-    assert tool_result.is_error is True
     assert isinstance(events[-1], TurnEndEvent)
     stored = Session.open(agent._session.storage, agent._session.id)
     stored_result = next(
@@ -306,6 +365,7 @@ async def test_run_reports_tool_error_and_continues_to_next_step(
     assert stored_result.call_id == "call_1"
     assert stored_result.name == tool.name
     assert stored_result.is_error is True
+    assert stored_result.content == (StoredTextBlock(text=expected_error),)
 
 
 @pytest.mark.parametrize("finish_kind", ["error", "max_tokens", "aborted"])
@@ -337,8 +397,11 @@ async def test_run_stops_on_terminal_finish_without_looping(
 
     assert len(model.requests) == 1
     assert isinstance(events[-1], TurnEndEvent)
-    assert agent.history[-1] == Message.assistant("partial")
     stored = Session.open(agent._session.storage, agent._session.id)
+    assert stored.messages()[-1] == StoredMessage(
+        role="assistant",
+        content=(StoredTextBlock(text="partial"),),
+    )
     assert isinstance(stored.records[-1], TurnEnd)
     assert stored.records[-1].reason == {
         "error": "error",

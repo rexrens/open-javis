@@ -15,7 +15,7 @@ from typer.testing import CliRunner
 import javis.app.cli.cli as cli_module
 from javis.agent.agent.agent import BaseReactAgent
 from javis.agent.agent.protocol import (
-    SessionEvent,
+    AgentEvent,
     TextDeltaEvent,
     ToolCallEndEvent,
     ToolCallStartEvent,
@@ -91,7 +91,7 @@ class _RecordingUI:
         return card
 
 
-async def _events(*events: SessionEvent) -> AsyncIterator[SessionEvent]:
+async def _events(*events: AgentEvent) -> AsyncIterator[AgentEvent]:
     for event in events:
         yield event
 
@@ -148,16 +148,16 @@ def test_cli_demo_uses_the_real_streaming_agent() -> None:
 @pytest.mark.asyncio
 async def test_cli_demo_routes_prompts_through_the_agent(monkeypatch) -> None:
     demo = importlib.import_module("examples.cli_demo.cli")
-    rendered: list[SessionEvent] = []
+    rendered: list[AgentEvent] = []
 
-    async def fake_run(prompt: str) -> AsyncIterator[SessionEvent]:
+    async def fake_run(prompt: str) -> AsyncIterator[AgentEvent]:
         assert prompt == "hello"
         yield TextDeltaEvent(data={"text": "hi"})
 
     async def fake_render(
         _ui: object,
         _ctx: object,
-        events: AsyncIterator[SessionEvent],
+        events: AsyncIterator[AgentEvent],
     ) -> None:
         rendered.extend([event async for event in events])
 
