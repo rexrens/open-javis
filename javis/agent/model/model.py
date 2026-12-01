@@ -3,10 +3,10 @@ from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass
 from typing import Any
 
-from javis.agent.model.request import ModelRequest
-from javis.agent.model.response import ModelResponse
-from javis.agent.model.transport import ServerSentEventTransport
-from javis.harness.types import StreamChunk
+from .request import ModelRequest
+from .response import ModelResponse
+from .transport import ServerSentEventTransport
+from .proto import StreamChunk
 
 
 class ModelError(Exception):

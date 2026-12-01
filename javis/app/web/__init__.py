@@ -7,3 +7,7 @@ client calls, mapping javis ``AgentEvent`` streams onto dsh Session events.
 
 from __future__ import annotations
 
+from .web_launcher import run_web_backend, launch_web
+
+
+__all__ = ["launch_web", "run_web_backend"]

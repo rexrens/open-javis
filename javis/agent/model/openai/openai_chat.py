@@ -2,24 +2,20 @@ import json
 from collections.abc import AsyncIterator, Iterator
 from typing import Any
 
-from javis.agent.model.transport import ServerSentEvent
-from javis.harness.types import (
-    FinishChunk,
-    MaxTokensFinish,
-    ReasoningDeltaChunk,
-    StopFinish,
-    StreamChunk,
-    TextDeltaChunk,
-    TokenUsage,
-    ToolCallDeltaChunk,
-    ToolCallsFinish,
-    UsageChunk,
-)
-
 from ..model import Model
-from ..proto import ToolCallBlock, ToolResultBlock
+from ..transport import ServerSentEvent
 from ..request import Message, ModelRequest
 from ..response import ModelResponse
+from ..proto import (
+    TextDelta,
+    ReasoningDelta,
+    ToolCallDelta,
+    BlockEnd,
+    UsageChunk,
+    TokenUsage,
+    FinishChunk,
+    StreamChunk,
+)
 
 
 def _mask_key(key: str | None) -> str:
@@ -84,7 +80,7 @@ class OpenAIChat(Model):
         role = self._resolve_instruction_role() if message.role == "system" else message.role
         if message.role == "tool":
             result = next(
-                (block for block in message.content if isinstance(block, ToolResultBlock)),
+                (block for block in message.content if isinstance(block, ToolResultChunk)),
                 None,
             )
             if result is not None:
@@ -96,7 +92,7 @@ class OpenAIChat(Model):
             return {"role": role, "content": message.text}
 
         entry: dict[str, Any] = {"role": role, "content": message.text}
-        calls = [block for block in message.content if isinstance(block, ToolCallBlock)]
+        calls = [block for block in message.content if isinstance(block, ToolCallDelta)]
         if calls:
             entry["content"] = message.text or None
             entry["tool_calls"] = [
@@ -200,18 +196,18 @@ class OpenAIChat(Model):
         choice_index = int(choice.get("index") or 0)
 
         if delta.get("content"):
-            return TextDeltaChunk(index=choice_index, text=delta["content"])
+            return TextDelta(index=choice_index, text=delta["content"])
 
         # OpenAI 源生为reasoning, DeepSeek等叫reasoning_content
         reasoning = delta.get("reasoning_content") or delta.get("reasoning")
         if reasoning:
-            return ReasoningDeltaChunk(index=choice_index, text=reasoning)
+            return ReasoningDelta(index=choice_index, text=reasoning)
 
         tool_calls = delta.get("tool_calls") or []
         if tool_calls:
             tool_call = tool_calls[0]
             function = tool_call.get("function") or {}
-            return ToolCallDeltaChunk(
+            return ToolCallDelta(
                 index=int(tool_call.get("index") or choice_index),
                 id=tool_call.get("id") or "",
                 name=function.get("name"),

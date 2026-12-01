@@ -6,7 +6,6 @@ from javis.agent.agent.protocol import (
     ReasoningDeltaEvent,
     ReasoningEndEvent,
     ReasoningStartEvent,
-    SessionEvent,
     StepEndEvent,
     StepStartEvent,
     TextDeltaEvent,
@@ -15,18 +14,20 @@ from javis.agent.agent.protocol import (
     ToolCallStartEvent,
     TurnEndEvent,
     TurnStartEvent,
+    SessionEvent,
 )
 from javis.agent.model.model import Model
-from javis.agent.model.proto import ContentBlock, TextBlock, ToolCallBlock, ToolResultBlock
+from javis.agent.model.proto import ( 
+    ContentBlock,
+    ReasoningBlock,
+    TextBlock,
+    ToolCallBlock ,
+    ToolResultBlock,
+)
+
 from javis.agent.model.request import Message, ModelRequest
 from javis.agent.tools.base import ToolExecutionContext, ToolRegister
 from javis.agent.context import Session
-from javis.harness.types import (
-    ReasoningDeltaChunk,
-    TextDeltaChunk,
-    ToolCallDeltaChunk,
-    UsageChunk,
-)
 
 
 class BaseReactAgent:
@@ -64,7 +65,6 @@ class BaseReactAgent:
         self.turn += 1
         step = 0
         self.history.append(Message.user(prompt))
-        self._session.append("user", prompt)
 
         yield TurnStartEvent(
             seq=self._next_seq(),
@@ -82,19 +82,19 @@ class BaseReactAgent:
             reasoning_open = False
             request = ModelRequest(messages=self.history, tools=self.tools.schemas())
             async for chunk in self.model.ainvoke_stream(request):
-                if isinstance(chunk, ReasoningDeltaChunk):
+                if isinstance(chunk, ReasoningBlock):
                     if not reasoning_open:
                         yield ReasoningStartEvent()
                         reasoning_open = True
                     yield ReasoningDeltaEvent(data={"text": chunk.text})
                     # self._session.append("assistant", prompt)
-                elif isinstance(chunk, TextDeltaChunk):
+                elif isinstance(chunk, TextBlock):
                     if reasoning_open:
                         yield ReasoningEndEvent()
                         reasoning_open = False
                     text_parts.append(chunk.text)
                     yield TextDeltaEvent(data={"text": chunk.text})
-                elif isinstance(chunk, ToolCallDeltaChunk):
+                elif isinstance(chunk, ToolCallBlock):
                     #tool_calls = _parse_tool_call(chunk)
                     call = tool_calls.setdefault(
                         chunk.index,

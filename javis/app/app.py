@@ -20,8 +20,6 @@ from __future__ import annotations
 from pathlib import Path
 
 
-
-
 async def run_tui_mode(
     *,
     cwd: str | None = None,
