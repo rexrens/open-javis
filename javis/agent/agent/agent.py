@@ -3,62 +3,47 @@ from __future__ import annotations
 import json
 from collections.abc import AsyncIterator
 from pathlib import Path
+from typing import Any
 
-from javis.agent.agent.protocol import (
+from javis.agent.context.session.session import LocalJSONLStorage, Session
+from javis.agent.model.model import Model
+from javis.agent.model.proto import (
+    ContentBlock as ModelContentBlock,
+    FinishChunk,
+    FinishKind,
+    ReasoningBlock as ModelReasoningBlock,
+    ReasoningDelta,
+    TextBlock as ModelTextBlock,
+    TextDelta,
+    ToolCallBlock as ModelToolCallBlock,
+    ToolCallDelta,
+    ToolResultBlock as ModelToolResultBlock,
+    UsageChunk,
+)
+from javis.agent.model.request import Message, ModelRequest
+from javis.agent.tools.base import ToolExecutionContext, ToolRegister
+from javis.agent.type import (
     AgentEvent,
+    Message as SessionMessage,
+    ReasoningBlock,
     ReasoningDeltaEvent,
     ReasoningEndEvent,
     ReasoningStartEvent,
     StepEndEvent,
     StepStartEvent,
+    TextBlock,
     TextDeltaEvent,
-    ToolCallEndEvent,
-    ToolCallErrorEvent,
+    ToolCallBlock,
+    ToolCallResultEvent,
+    ToolResultBlock,
     ToolCallStartEvent,
     TurnEndEvent,
     TurnStartEvent,
 )
-from javis.agent.context.session.session import (
-    LocalJSONLStorage,
-    Session,
-)
-from javis.agent.context.session.session import (
-    Message as SessionMessage,
-)
-from javis.agent.context.session.session import (
-    ReasoningBlock as SessionReasoningBlock,
-)
-from javis.agent.context.session.session import (
-    TextBlock as SessionTextBlock,
-)
-from javis.agent.context.session.session import (
-    ToolCallBlock as SessionToolCallBlock,
-)
-from javis.agent.model.model import Model
-from javis.agent.model.proto import (
-    ContentBlock,
-    FinishChunk,
-    FinishKind,
-    ReasoningBlock,
-    ReasoningDelta,
-    TextBlock,
-    TextDelta,
-    ToolCallBlock,
-    ToolCallDelta,
-    ToolResultBlock,
-    UsageChunk,
-)
-from javis.agent.model.request import Message, ModelRequest
-from javis.agent.tools.base import ToolExecutionContext, ToolRegister
 
 
 class BaseReactAgent:
-    """A ReAct agent backed by a streaming model.
-
-    ``run()`` consumes ``Model.ainvoke_stream()`` and forwards each model delta as a
-    session event. A turn contains one or more steps; tool calls are executed and
-    persisted to the session before the next model step starts.
-    """
+    """A ReAct agent whose event stream is also its persisted session log."""
 
     def __init__(
         self,
@@ -71,10 +56,8 @@ class BaseReactAgent:
         self.tokens = 0
         self.model = model
         self.persona = persona
-        self.turn = 0
         self.tools = tools
         self.max_steps = max_steps
-        self._seq = 0
         self._cwd = Path(workspace) if workspace is not None else Path.cwd()
         self._session = Session.create(
             LocalJSONLStorage(self._cwd / ".javis" / "sessions"),
@@ -83,248 +66,195 @@ class BaseReactAgent:
             source="cli",
         )
 
-    def _next_seq(self) -> int:
-        self._seq += 1
-        return self._seq
+    @property
+    def turn(self) -> int:
+        return self._session.turn
+
+    @property
+    def session(self) -> Session:
+        return self._session
 
     async def run(self, prompt: str) -> AsyncIterator[AgentEvent]:
-        self.turn += 1
-        self._session.start_turn()
-        user_message = Message.user(prompt)
-        self._persist_message(user_message)
+        yield self._session.start_turn()
+        yield self._session.add_user_message((TextBlock(text=prompt),))
 
-        yield TurnStartEvent(
-            seq=self._next_seq(),
-            data={"turn": self.turn, "prompt": prompt},
-        )
+        for step_index in range(self.max_steps):
+            yield self._session.start_step()
 
-        for _step in range(self.max_steps):
-            self._session.start_step()
-            yield StepStartEvent(seq=self._next_seq())
-
-            reasoning_parts: list[str] = []
-            text_parts: list[str] = []
             tool_calls: dict[int, dict[str, str]] = {}
             reasoning_open = False
             finish_kind: FinishKind = "stop"
+            finish_failure: dict[str, Any] | None = None
 
             request = ModelRequest(
                 messages=self._model_messages(),
                 tools=self.tools.schemas(),
             )
-            async for chunk in self.model.ainvoke_stream(request):
-                if isinstance(chunk, ReasoningDelta):
-                    if not reasoning_open:
-                        yield ReasoningStartEvent()
-                        reasoning_open = True
-                    reasoning_parts.append(chunk.text)
-                    yield ReasoningDeltaEvent(data={"text": chunk.text})
-                elif isinstance(chunk, TextDelta):
-                    if reasoning_open:
-                        yield ReasoningEndEvent()
-                        reasoning_open = False
-                    text_parts.append(chunk.text)
-                    yield TextDeltaEvent(data={"text": chunk.text})
-                elif isinstance(chunk, ToolCallDelta):
-                    if reasoning_open:
-                        yield ReasoningEndEvent()
-                        reasoning_open = False
-                    call = tool_calls.setdefault(
-                        chunk.index,
-                        {"id": "", "name": "", "arguments": ""},
-                    )
-                    call["id"] = chunk.id or call["id"]
-                    if chunk.name:
-                        call["name"] += chunk.name
-                    call["arguments"] += chunk.arguments_delta
-                elif isinstance(chunk, UsageChunk):
-                    self.tokens += (
-                        chunk.usage.billed_input_tokens + chunk.usage.output_tokens
-                    )
-                elif isinstance(chunk, FinishChunk):
-                    finish_kind = chunk.reason.kind
+
+            try:
+                async for chunk in self.model.ainvoke_stream(request):
+                    if isinstance(chunk, ReasoningDelta):
+                        if not reasoning_open:
+                            yield self._session.emit(ReasoningStartEvent)
+                            reasoning_open = True
+                        yield self._session.emit(
+                            ReasoningDeltaEvent,
+                            index=chunk.index,
+                            text=chunk.text,
+                        )
+                    elif isinstance(chunk, TextDelta):
+                        if reasoning_open:
+                            yield self._session.emit(ReasoningEndEvent)
+                            reasoning_open = False
+                        yield self._session.emit(
+                            TextDeltaEvent,
+                            index=chunk.index,
+                            text=chunk.text,
+                        )
+                    elif isinstance(chunk, ToolCallDelta):
+                        if reasoning_open:
+                            yield self._session.emit(ReasoningEndEvent)
+                            reasoning_open = False
+                        call = tool_calls.setdefault(
+                            chunk.index,
+                            {"id": "", "name": "", "arguments": ""},
+                        )
+                        if chunk.id:
+                            call["id"] = chunk.id
+                        if chunk.name:
+                            call["name"] += chunk.name
+                        call["arguments"] += chunk.arguments_delta
+                    elif isinstance(chunk, UsageChunk):
+                        self.tokens += (
+                            chunk.usage.billed_input_tokens
+                            + chunk.usage.output_tokens
+                        )
+                    elif isinstance(chunk, FinishChunk):
+                        finish_kind = chunk.reason.kind
+                        if chunk.reason.failure is not None:
+                            finish_failure = chunk.reason.failure.model_dump(
+                                mode="json"
+                            )
+            except Exception as error:
+                if reasoning_open:
+                    yield self._session.emit(ReasoningEndEvent)
+                yield self._session.end_step()
+                yield self._session.end_turn(
+                    "error",
+                    error_type=type(error).__name__,
+                    error=str(error),
+                )
+                raise
 
             if reasoning_open:
-                yield ReasoningEndEvent()
-
-            self._append_assistant(reasoning_parts, text_parts, tool_calls)
+                yield self._session.emit(ReasoningEndEvent)
 
             if finish_kind in {"error", "max_tokens", "aborted"}:
-                self._session.end_step()
-                yield StepEndEvent(seq=self._next_seq())
-                self._session.end_turn(self._turn_end_reason(finish_kind))
-                yield TurnEndEvent(seq=self._next_seq())
+                yield self._session.end_step()
+                detail: dict[str, Any] = {"finish_kind": finish_kind}
+                if finish_failure is not None:
+                    detail["failure"] = finish_failure
+                yield self._session.end_turn(
+                    self._turn_end_reason(finish_kind),
+                    **detail,
+                )
                 return
 
-            if tool_calls and finish_kind != "stop":
-                for call in (tool_calls[index] for index in sorted(tool_calls)):
+            if tool_calls:
+                for index in sorted(tool_calls):
+                    call = tool_calls[index]
+                    call.setdefault(
+                        "fallback_id",
+                        f"call_{self.turn}_{step_index + 1}_{index}",
+                    )
                     async for event in self._run_tool(call):
                         yield event
-                self._session.end_step()
-                yield StepEndEvent(seq=self._next_seq())
+                yield self._session.end_step()
                 continue
 
-            self._session.end_step()
-            yield StepEndEvent(seq=self._next_seq())
-            self._session.end_turn()
-            yield TurnEndEvent(seq=self._next_seq())
+            yield self._session.end_step()
+            yield self._session.end_turn()
             return
 
-        self._session.end_turn("blocked", reason="max_steps")
-        yield TurnEndEvent(seq=self._next_seq())
-
-    def _append_assistant(
-        self,
-        reasoning_parts: list[str],
-        text_parts: list[str],
-        tool_calls: dict[int, dict[str, str]],
-    ) -> None:
-        content: list[ContentBlock] = []
-        reasoning = "".join(reasoning_parts)
-        if reasoning:
-            content.append(ReasoningBlock(text=reasoning))
-        text = "".join(text_parts)
-        if text:
-            content.append(TextBlock(text=text))
-        for index in sorted(tool_calls):
-            call = tool_calls[index]
-            content.append(
-                ToolCallBlock(
-                    id=call["id"],
-                    name=call["name"],
-                    arguments=call["arguments"],
-                )
-            )
-        message = Message(role="assistant", content=content)
-        self._persist_message(message)
+        yield self._session.end_turn("blocked", reason="max_steps")
 
     async def _run_tool(self, call: dict[str, str]) -> AsyncIterator[AgentEvent]:
-        call_id = call["id"]
+        call_id = call["id"] or call["fallback_id"]
         name = call["name"]
         raw_arguments = call["arguments"] or "{}"
 
         try:
-            arguments = json.loads(raw_arguments)
-            if not isinstance(arguments, dict):
+            parsed = json.loads(raw_arguments)
+            if not isinstance(parsed, dict):
                 raise TypeError("tool arguments must be a JSON object")
         except (json.JSONDecodeError, TypeError) as parse_error:
-            yield ToolCallErrorEvent(
-                data={
-                    "id": call_id,
-                    "name": name,
-                    "error": str(parse_error),
-                    "arguments": raw_arguments,
-                }
+            yield self._session.emit(
+                ToolCallStartEvent,
+                call_id=call_id,
+                name=name,
+                arguments={"_raw": raw_arguments},
             )
-            self._append_tool_result(call_id, name, str(parse_error), is_error=True)
+            yield self._session.emit(
+                ToolCallResultEvent,
+                call_id=call_id,
+                name=name,
+                output=str(parse_error),
+                is_error=True,
+            )
             return
 
-        yield ToolCallStartEvent(
-            data={"id": call_id, "name": name, "arguments": arguments}
+        yield self._session.emit(
+            ToolCallStartEvent,
+            call_id=call_id,
+            name=name,
+            arguments=parsed,
         )
 
         tool = self.tools.get(name)
         if tool is None:
-            tool_error = f"unknown tool: {name}"
-            yield ToolCallErrorEvent(
-                data={"id": call_id, "name": name, "error": tool_error}
+            yield self._session.emit(
+                ToolCallResultEvent,
+                call_id=call_id,
+                name=name,
+                output=f"unknown tool: {name}",
+                is_error=True,
             )
-            self._append_tool_result(call_id, name, tool_error, is_error=True)
             return
 
         try:
-            result = await tool(
-                ToolExecutionContext(cwd=self._cwd),
-                arguments,
+            result = await tool(ToolExecutionContext(cwd=self._cwd), parsed)
+        except Exception as error:  # noqa: BLE001 - normalize the tool boundary
+            yield self._session.emit(
+                ToolCallResultEvent,
+                call_id=call_id,
+                name=name,
+                output=f"{type(error).__name__}: {error}",
+                is_error=True,
             )
-        except Exception as tool_error:  # noqa: BLE001 - tool boundary normalizes failures
-            error = f"{type(tool_error).__name__}: {tool_error}"
-            yield ToolCallErrorEvent(
-                data={"id": call_id, "name": name, "error": error}
-            )
-            self._append_tool_result(call_id, name, error, is_error=True)
             return
 
-        if result.is_error:
-            yield ToolCallErrorEvent(
-                data={"id": call_id, "name": name, "error": result.output}
-            )
-        else:
-            yield ToolCallEndEvent(
-                data={
-                    "id": call_id,
-                    "name": name,
-                    "output": result.output,
-                    "is_error": False,
-                }
-            )
-        self._append_tool_result(
-            call_id,
-            name,
-            result.output,
+        yield self._session.emit(
+            ToolCallResultEvent,
+            call_id=call_id,
+            name=name,
+            output=result.output,
             is_error=result.is_error,
         )
 
-    def _append_tool_result(
-        self,
-        call_id: str,
-        name: str,
-        output: str,
-        *,
-        is_error: bool,
-    ) -> None:
-        message = Message(
-            role="tool",
-            content=[
-                ToolResultBlock(
-                    tool_call_id=call_id,
-                    content=output,
-                    is_error=is_error,
-                )
-            ],
-        )
-        self._persist_message(message, tool_name=name)
-
-    @staticmethod
-    def _turn_end_reason(finish_kind: FinishKind) -> str:
-        return {
-            "error": "error",
-            "max_tokens": "max_token",
-            "aborted": "aborted",
-        }.get(finish_kind, "complete")
-
-    def _persist_message(self, message: Message, *, tool_name: str | None = None) -> None:
-        self._session.add_message(self._to_session_message(message, tool_name=tool_name))
-
     def _model_messages(self) -> list[Message]:
-        return [
-            self._from_session_message(message) for message in self._session.messages()
-        ]
+        return [self._to_model_message(message) for message in self._session.messages()]
 
     @staticmethod
-    def _from_session_message(message: SessionMessage) -> Message:
-        if message.role == "tool_result":
-            text_blocks = [
-                block.text
-                for block in message.content
-                if isinstance(block, SessionTextBlock)
-            ]
-            result = ToolResultBlock(
-                tool_call_id=message.call_id or "",
-                content="".join(text_blocks),
-                is_error=message.is_error,
-            )
-            return Message(role="tool", content=[result])
-
-        content: list[ContentBlock] = []
+    def _to_model_message(message: SessionMessage) -> Message:
+        content: list[ModelContentBlock] = []
         for block in message.content:
-            if isinstance(block, SessionTextBlock):
-                content.append(TextBlock(text=block.text))
-            elif isinstance(block, SessionReasoningBlock):
-                content.append(ReasoningBlock(text=block.text))
-            elif isinstance(block, SessionToolCallBlock):
+            if isinstance(block, TextBlock):
+                content.append(ModelTextBlock(text=block.text))
+            elif isinstance(block, ReasoningBlock):
+                content.append(ModelReasoningBlock(text=block.text))
+            elif isinstance(block, ToolCallBlock):
                 content.append(
-                    ToolCallBlock(
+                    ModelToolCallBlock(
                         id=block.call_id,
                         name=block.name,
                         arguments=json.dumps(
@@ -334,47 +264,23 @@ class BaseReactAgent:
                         ),
                     )
                 )
+            elif isinstance(block, ToolResultBlock):
+                content.append(
+                    ModelToolResultBlock(
+                        tool_call_id=block.call_id,
+                        content=block.content,
+                        is_error=block.is_error,
+                    )
+                )
         return Message(role=message.role, content=content)
 
     @staticmethod
-    def _to_session_message(
-        message: Message,
-        *,
-        tool_name: str | None = None,
-    ) -> SessionMessage:
-        if message.role == "tool":
-            result = next(
-                block
-                for block in message.content
-                if isinstance(block, ToolResultBlock)
-            )
-            return SessionMessage(
-                role="tool_result",
-                content=(SessionTextBlock(text=result.content),),
-                call_id=result.tool_call_id,
-                name=tool_name,
-                is_error=result.is_error,
-            )
+    def _turn_end_reason(finish_kind: FinishKind) -> str:
+        return {
+            "error": "error",
+            "max_tokens": "max_token",
+            "aborted": "aborted",
+        }.get(finish_kind, "complete")
 
-        content = []
-        for block in message.content:
-            if isinstance(block, TextBlock):
-                content.append(SessionTextBlock(text=block.text))
-            elif isinstance(block, ReasoningBlock):
-                content.append(SessionReasoningBlock(text=block.text))
-            elif isinstance(block, ToolCallBlock):
-                try:
-                    arguments = json.loads(block.arguments or "{}")
-                except json.JSONDecodeError:
-                    arguments = {"_raw": block.arguments}
-                if not isinstance(arguments, dict):
-                    arguments = {"_raw": block.arguments}
-                content.append(
-                    SessionToolCallBlock(
-                        call_id=block.id,
-                        name=block.name,
-                        arguments=arguments,
-                    )
-                )
 
-        return SessionMessage(role=message.role, content=tuple(content))
+__all__ = ["BaseReactAgent"]

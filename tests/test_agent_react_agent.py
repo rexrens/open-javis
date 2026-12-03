@@ -8,56 +8,42 @@ import pytest
 from pydantic import BaseModel
 
 from javis.agent.agent.agent import BaseReactAgent
-from javis.agent.agent.protocol import (
-    ReasoningDeltaEvent,
-    ReasoningEndEvent,
-    ReasoningStartEvent,
-    StepEndEvent,
-    StepStartEvent,
-    TextDeltaEvent,
-    ToolCallEndEvent,
-    ToolCallErrorEvent,
-    ToolCallStartEvent,
-    TurnEndEvent,
-    TurnStartEvent,
-)
-from javis.agent.context.session.session import (
-    LocalJSONLStorage,
-    MessageRecord,
-    Session,
-    StepEnd,
-    StepStart,
-    TurnEnd,
-    TurnStart,
-)
-from javis.agent.context.session.session import (
-    Message as StoredMessage,
-)
-from javis.agent.context.session.session import (
-    TextBlock as StoredTextBlock,
-)
-from javis.agent.context.session.session import (
-    ToolCallBlock as StoredToolCallBlock,
-)
+from javis.agent.context.session.session import Session
+from javis.agent.context.session.storage import LocalJSONLStorage
 from javis.agent.model.model import Model
 from javis.agent.model.proto import (
-    BlockEnd,
-    BlockStart,
     FinishChunk,
     FinishReason,
     ReasoningDelta,
     StreamChunk,
-    TextBlock,
     TextDelta,
     TokenUsage,
-    ToolCallBlock,
+    ToolCallBlock as ModelToolCallBlock,
     ToolCallDelta,
-    ToolResultBlock,
+    ToolResultBlock as ModelToolResultBlock,
     UsageChunk,
 )
 from javis.agent.model.request import Message, ModelRequest
 from javis.agent.model.response import ModelResponse
 from javis.agent.tools.base import BaseTool, ToolCallResult, ToolExecutionContext, ToolRegister
+from javis.agent.type import (
+    Message as SessionMessage,
+    ReasoningBlock,
+    ReasoningDeltaEvent,
+    ReasoningEndEvent,
+    ReasoningStartEvent,
+    StepEndEvent,
+    StepStartEvent,
+    TextBlock,
+    TextDeltaEvent,
+    ToolCallBlock,
+    ToolCallResultEvent,
+    ToolCallStartEvent,
+    ToolResultBlock,
+    TurnEndEvent,
+    TurnStartEvent,
+    UserMessageEvent,
+)
 
 
 class ScriptedModel(Model):
@@ -138,14 +124,7 @@ async def test_run_without_tool_calls_uses_one_step_and_records_session_messages
     tmp_path: Path,
 ) -> None:
     model = ScriptedModel(
-        [
-            [
-                BlockStart(index=0, block_type="text"),
-                TextDelta(index=0, text="hello"),
-                BlockEnd(index=0, block=TextBlock(text="hello")),
-                FinishChunk(reason=FinishReason(kind="stop")),
-            ]
-        ]
+        [[TextDelta(index=0, text="hello"), FinishChunk(reason=FinishReason(kind="stop"))]]
     )
     agent = BaseReactAgent(model=model, tools=ToolRegister(), workspace=tmp_path)
 
@@ -153,40 +132,28 @@ async def test_run_without_tool_calls_uses_one_step_and_records_session_messages
 
     assert [type(event) for event in events] == [
         TurnStartEvent,
+        UserMessageEvent,
         StepStartEvent,
         TextDeltaEvent,
         StepEndEvent,
         TurnEndEvent,
     ]
-    assert events[0].data == {"turn": 1, "prompt": "hi"}
-    assert events[2].data == {"text": "hello"}
+    assert events == list(agent._session.records)
     assert model.requests[0].messages == [Message.user("hi")]
     stored = Session.open(agent._session.storage, agent._session.id)
     assert stored.messages() == [
-        StoredMessage(role="user", content=(StoredTextBlock(text="hi"),)),
-        StoredMessage(role="assistant", content=(StoredTextBlock(text="hello"),)),
+        SessionMessage(role="user", content=(TextBlock(text="hi"),)),
+        SessionMessage(role="assistant", content=(TextBlock(text="hello"),)),
     ]
 
 
 @pytest.mark.asyncio
-async def test_model_requests_use_session_messages_as_context(
-    tmp_path: Path,
-) -> None:
+async def test_model_requests_use_session_messages_as_context(tmp_path: Path) -> None:
     model = ScriptedModel(
-        [
-            [
-                TextDelta(index=0, text="continued"),
-                FinishChunk(reason=FinishReason(kind="stop")),
-            ]
-        ]
+        [[TextDelta(index=0, text="continued"), FinishChunk(reason=FinishReason(kind="stop"))]]
     )
     agent = BaseReactAgent(model=model, tools=ToolRegister(), workspace=tmp_path)
-    agent._session.add_message(
-        StoredMessage(
-            role="user",
-            content=(StoredTextBlock(text="earlier context"),),
-        )
-    )
+    agent._session.add_user_message((TextBlock(text="earlier context"),))
 
     _ = [event async for event in agent.run("next prompt")]
 
@@ -197,9 +164,7 @@ async def test_model_requests_use_session_messages_as_context(
 
 
 @pytest.mark.asyncio
-async def test_run_executes_multiple_tools_and_uses_another_step(
-    tmp_path: Path,
-) -> None:
+async def test_run_executes_multiple_tools_and_uses_another_step(tmp_path: Path) -> None:
     model = ScriptedModel(
         [
             [
@@ -210,36 +175,36 @@ async def test_run_executes_multiple_tools_and_uses_another_step(
                 ToolCallDelta(index=1, id="", arguments_delta='"bye"}'),
                 FinishChunk(reason=FinishReason(kind="tool_calls")),
             ],
-            [
-                TextDelta(index=0, text="done"),
-                FinishChunk(reason=FinishReason(kind="stop")),
-            ],
+            [TextDelta(index=0, text="done"), FinishChunk(reason=FinishReason(kind="stop"))],
         ]
     )
-    tool = EchoTool()
-    tools = ToolRegister()
-    tools.register(tool)
+    tools = ToolRegister(EchoTool())
     agent = BaseReactAgent(model=model, tools=tools, workspace=tmp_path)
 
     events = [event async for event in agent.run("use echo")]
 
     assert [type(event) for event in events] == [
         TurnStartEvent,
+        UserMessageEvent,
         StepStartEvent,
         TextDeltaEvent,
         ToolCallStartEvent,
-        ToolCallEndEvent,
+        ToolCallResultEvent,
         ToolCallStartEvent,
-        ToolCallEndEvent,
+        ToolCallResultEvent,
         StepEndEvent,
         StepStartEvent,
         TextDeltaEvent,
         StepEndEvent,
         TurnEndEvent,
     ]
-    assert [event.data for event in events if isinstance(event, ToolCallStartEvent)] == [
-        {"id": "call_1", "name": "echo", "arguments": {"text": "hi"}},
-        {"id": "call_2", "name": "echo", "arguments": {"text": "bye"}},
+    assert [
+        (event.call_id, event.name, event.arguments)
+        for event in events
+        if isinstance(event, ToolCallStartEvent)
+    ] == [
+        ("call_1", "echo", {"text": "hi"}),
+        ("call_2", "echo", {"text": "bye"}),
     ]
     assert model.requests[1].messages == [
         Message.user("use echo"),
@@ -247,35 +212,29 @@ async def test_run_executes_multiple_tools_and_uses_another_step(
             role="assistant",
             content=[
                 TextBlock(text="checking"),
-                ToolCallBlock(id="call_1", name="echo", arguments='{"text":"hi"}'),
-                ToolCallBlock(id="call_2", name="echo", arguments='{"text":"bye"}'),
+                ModelToolCallBlock(id="call_1", name="echo", arguments='{"text":"hi"}'),
+                ModelToolCallBlock(id="call_2", name="echo", arguments='{"text":"bye"}'),
             ],
         ),
         Message(
             role="tool",
             content=[
-                ToolResultBlock(tool_call_id="call_1", content="hi", is_error=False)
+                ModelToolResultBlock(tool_call_id="call_1", content="hi", is_error=False)
             ],
         ),
         Message(
             role="tool",
             content=[
-                ToolResultBlock(tool_call_id="call_2", content="bye", is_error=False)
+                ModelToolResultBlock(tool_call_id="call_2", content="bye", is_error=False)
             ],
         ),
     ]
-    stored = Session.open(agent._session.storage, agent._session.id)
-    stored_assistant = stored.messages()[1]
-    assert len(
-        [
-            block
-            for block in stored_assistant.content
-            if isinstance(block, StoredToolCallBlock)
-        ]
-    ) == 2
-    assert len(
-        [message for message in stored.messages() if message.role == "tool_result"]
-    ) == 2
+    stored_assistant = agent._session.messages()[1]
+    assert [block for block in stored_assistant.content if isinstance(block, ToolCallBlock)] == [
+        ToolCallBlock(call_id="call_1", name="echo", arguments={"text": "hi"}),
+        ToolCallBlock(call_id="call_2", name="echo", arguments={"text": "bye"}),
+    ]
+    assert len([message for message in agent._session.messages() if message.role == "tool"]) == 2
 
 
 @pytest.mark.asyncio
@@ -286,25 +245,19 @@ async def test_run_maps_workspace_reasoning_and_token_usage(tmp_path: Path) -> N
                 ReasoningDelta(index=0, text="think"),
                 TextDelta(index=1, text="answer"),
                 UsageChunk(
-                    usage=TokenUsage(
-                        input_tokens=3,
-                        output_tokens=2,
-                        cache_read_tokens=4,
-                    )
+                    usage=TokenUsage(input_tokens=3, output_tokens=2, cache_read_tokens=4)
                 ),
                 FinishChunk(reason=FinishReason(kind="stop")),
             ]
         ]
     )
-    tool = EchoTool()
-    tools = ToolRegister()
-    tools.register(tool)
-    agent = BaseReactAgent(model=model, tools=tools, workspace=tmp_path)
+    agent = BaseReactAgent(model=model, tools=ToolRegister(), workspace=tmp_path)
 
     events = [event async for event in agent.run("hi")]
 
     assert [type(event) for event in events] == [
         TurnStartEvent,
+        UserMessageEvent,
         StepStartEvent,
         ReasoningStartEvent,
         ReasoningDeltaEvent,
@@ -313,9 +266,14 @@ async def test_run_maps_workspace_reasoning_and_token_usage(tmp_path: Path) -> N
         StepEndEvent,
         TurnEndEvent,
     ]
-    assert events[3].data == {"text": "think"}
+    reasoning_event = next(event for event in events if isinstance(event, ReasoningDeltaEvent))
+    assert reasoning_event.text == "think"
     assert agent.tokens == 9
     assert agent._cwd == tmp_path
+    assert agent._session.messages()[1] == SessionMessage(
+        role="assistant",
+        content=(ReasoningBlock(text="think"), TextBlock(text="answer")),
+    )
 
 
 @pytest.mark.parametrize(
@@ -334,38 +292,33 @@ async def test_run_reports_tool_error_and_continues_to_next_step(
     model = ScriptedModel(
         [
             [
-                ToolCallDelta(
-                    index=0,
-                    id="call_1",
-                    name=tool.name,
-                    arguments_delta="{}",
-                ),
+                ToolCallDelta(index=0, id="call_1", name=tool.name, arguments_delta="{}"),
                 FinishChunk(reason=FinishReason(kind="tool_calls")),
             ],
-            [
-                TextDelta(index=0, text="recovered"),
-                FinishChunk(reason=FinishReason(kind="stop")),
-            ],
+            [TextDelta(index=0, text="recovered"), FinishChunk(reason=FinishReason(kind="stop"))],
         ]
     )
-    tools = ToolRegister()
-    tools.register(tool)
-    agent = BaseReactAgent(model=model, tools=tools, workspace=tmp_path)
+    agent = BaseReactAgent(model=model, tools=ToolRegister(tool), workspace=tmp_path)
 
     events = [event async for event in agent.run("fail once")]
 
-    error_event = next(event for event in events if isinstance(event, ToolCallErrorEvent))
-    assert error_event.data["error"] == expected_error
-    assert isinstance(events[-1], TurnEndEvent)
-    stored = Session.open(agent._session.storage, agent._session.id)
-    stored_result = next(
-        message for message in stored.messages() if message.role == "tool_result"
+    error_event = next(
+        event
+        for event in events
+        if isinstance(event, ToolCallResultEvent) and event.is_error
     )
-    assert stored_result.role == "tool_result"
-    assert stored_result.call_id == "call_1"
-    assert stored_result.name == tool.name
-    assert stored_result.is_error is True
-    assert stored_result.content == (StoredTextBlock(text=expected_error),)
+    assert error_event.output == expected_error
+    assert isinstance(events[-1], TurnEndEvent)
+    stored_result = next(
+        message for message in agent._session.messages() if message.role == "tool"
+    )
+    result_block = next(
+        block for block in stored_result.content if isinstance(block, ToolResultBlock)
+    )
+    assert result_block.call_id == "call_1"
+    assert result_block.name == tool.name
+    assert result_block.is_error is True
+    assert result_block.content == expected_error
 
 
 @pytest.mark.parametrize("finish_kind", ["error", "max_tokens", "aborted"])
@@ -381,11 +334,9 @@ async def test_run_stops_on_terminal_finish_without_looping(
                 FinishChunk(
                     reason=FinishReason(
                         kind=finish_kind,
-                        failure=(
-                            {"message": "failed"}
-                            if finish_kind in {"error", "aborted"}
-                            else None
-                        ),
+                        failure={"message": "failed"}
+                        if finish_kind in {"error", "aborted"}
+                        else None,
                     )
                 ),
             ]
@@ -397,13 +348,12 @@ async def test_run_stops_on_terminal_finish_without_looping(
 
     assert len(model.requests) == 1
     assert isinstance(events[-1], TurnEndEvent)
-    stored = Session.open(agent._session.storage, agent._session.id)
-    assert stored.messages()[-1] == StoredMessage(
+    assert agent._session.messages()[-1] == SessionMessage(
         role="assistant",
-        content=(StoredTextBlock(text="partial"),),
+        content=(TextBlock(text="partial"),),
     )
-    assert isinstance(stored.records[-1], TurnEnd)
-    assert stored.records[-1].reason == {
+    assert isinstance(agent._session.records[-1], TurnEndEvent)
+    assert agent._session.records[-1].reason == {
         "error": "error",
         "max_tokens": "max_token",
         "aborted": "aborted",
@@ -422,93 +372,4 @@ async def test_init_creates_local_jsonl_session(tmp_path: Path) -> None:
     assert isinstance(agent._session.storage, LocalJSONLStorage)
     assert agent._session.header.cwd == str(tmp_path)
     assert agent._session.header.model == "unknown:scripted"
-    assert (
-        tmp_path / ".javis" / "sessions" / f"{agent._session.id}.jsonl"
-    ).is_file()
-
-
-@pytest.mark.asyncio
-async def test_run_persists_turn_steps_messages_and_tool_results(
-    tmp_path: Path,
-) -> None:
-    model = ScriptedModel(
-        [
-            [
-                TextDelta(index=0, text="checking"),
-                ToolCallDelta(
-                    index=0,
-                    id="call_1",
-                    name="echo",
-                    arguments_delta='{"text":"hi"}',
-                ),
-                ToolCallDelta(
-                    index=1,
-                    id="call_2",
-                    name="echo",
-                    arguments_delta='{"text":"bye"}',
-                ),
-                FinishChunk(reason=FinishReason(kind="tool_calls")),
-            ],
-            [
-                TextDelta(index=0, text="done"),
-                FinishChunk(reason=FinishReason(kind="stop")),
-            ],
-        ]
-    )
-    tools = ToolRegister()
-    tools.register(EchoTool())
-    agent = BaseReactAgent(model=model, tools=tools, workspace=tmp_path)
-
-    _ = [event async for event in agent.run("use echo")]
-
-    stored = Session.open(agent._session.storage, agent._session.id)
-    assert [type(record) for record in stored.records] == [
-        TurnStart,
-        MessageRecord,
-        StepStart,
-        MessageRecord,
-        MessageRecord,
-        MessageRecord,
-        StepEnd,
-        StepStart,
-        MessageRecord,
-        StepEnd,
-        TurnEnd,
-    ]
-    assert stored.messages() == [
-        StoredMessage(role="user", content=(StoredTextBlock(text="use echo"),)),
-        StoredMessage(
-            role="assistant",
-            content=(
-                StoredTextBlock(text="checking"),
-                StoredToolCallBlock(
-                    call_id="call_1",
-                    name="echo",
-                    arguments={"text": "hi"},
-                ),
-                StoredToolCallBlock(
-                    call_id="call_2",
-                    name="echo",
-                    arguments={"text": "bye"},
-                ),
-            ),
-        ),
-        StoredMessage(
-            role="tool_result",
-            content=(StoredTextBlock(text="hi"),),
-            call_id="call_1",
-            name="echo",
-        ),
-        StoredMessage(
-            role="tool_result",
-            content=(StoredTextBlock(text="bye"),),
-            call_id="call_2",
-            name="echo",
-        ),
-        StoredMessage(
-            role="assistant",
-            content=(StoredTextBlock(text="done"),),
-        ),
-    ]
-    assert isinstance(stored.records[-1], TurnEnd)
-    assert stored.records[-1].reason == "complete"
+    assert (tmp_path / ".javis" / "sessions" / f"{agent._session.id}.jsonl").is_file()

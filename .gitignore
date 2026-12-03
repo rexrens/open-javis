@@ -66,3 +66,4 @@ frontend/web/.overlay.generated.yml
 
 # local worktrees
 .worktrees/
+.javis/
