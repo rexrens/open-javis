@@ -64,7 +64,7 @@ class Session:
         extra: dict[str, Any] | None = None,
         session_id: str | None = None,
         version: str = "1",
-    ) -> Session:
+    ) -> tuple[bool, Session|None]:
         header = SessionHeader(
             id=session_id or _new_session_id(),
             version=version,
@@ -75,8 +75,11 @@ class Session:
             title=title,
             extra=extra or {},
         )
-        storage.create(header)
-        return cls(header, storage)
+
+        if storage.create(header):
+            return (True, cls(header, storage))
+        else:
+            return (False, None)
 
     @classmethod
     def open(cls, storage: LocalJSONLStorage, session_id: str) -> Session:
@@ -198,6 +201,7 @@ class Session:
             )
         return tuple(results)
 
+    #todo: 这里太慢，需要重构
     def messages(self) -> list[Message]:
         """Derive model-ready messages solely from the persisted event stream."""
         messages: list[Message] = []

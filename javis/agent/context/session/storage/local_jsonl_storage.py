@@ -56,17 +56,16 @@ class LocalJSONLStorage:
     def list_ids(self) -> list[str]:
         return sorted(path.stem for path in self.root.glob("*.jsonl"))
 
-    def create(self, header: SessionHeader, enforce: bool = True) -> None:
+    def create(self, header: SessionHeader, enforce: bool = True) -> bool:
         path = self._path(header.id)
         try:
             with path.open("x", encoding="utf-8", newline="\n") as stream:
                 stream.write(header.model_dump_json())
                 stream.write("\n")
         except FileExistsError:
-            if enforce:
-                raise SessionAlreadyExistsError(
-                    f"session {header.id} already exists"
-                ) from None
+            return False
+
+        return True
 
     def read_header(self, session_id: str) -> SessionHeader:
         path = self._path(session_id)

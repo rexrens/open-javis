@@ -59,12 +59,17 @@ class BaseReactAgent:
         self.tools = tools
         self.max_steps = max_steps
         self._cwd = Path(workspace) if workspace is not None else Path.cwd()
-        self._session = Session.create(
+    
+        _, _session = Session.create(
             LocalJSONLStorage(self._cwd / ".javis" / "sessions"),
             cwd=str(self._cwd),
             model=f"{getattr(model, 'provider', 'unknown')}:{model.model}",
             source="cli",
         )
+        if _ and _session:
+            self._session = _session
+        else:
+            raise RuntimeError("Failed to create a new session.")
 
     @property
     def turn(self) -> int:
