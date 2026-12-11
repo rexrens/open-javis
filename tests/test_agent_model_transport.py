@@ -8,6 +8,7 @@ from collections.abc import AsyncIterator, Iterator
 from javis.agent.model.transport import (
     ServerSentEvent,
     ServerSentEventDecoder,
+    _proxy_for_url,
 )
 
 
@@ -68,3 +69,20 @@ def test_async_decoder_uses_the_same_decoding_rules() -> None:
 async def _collect_async(chunks: list[bytes]) -> list[ServerSentEvent]:
     decoder = ServerSentEventDecoder()
     return [event async for event in decoder.aiter_bytes(_async_chunks(chunks))]
+
+
+def test_proxy_for_url_prefers_https_proxy_over_unsupported_all_proxy(monkeypatch) -> None:
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:7897/")
+    monkeypatch.setenv("ALL_PROXY", "socks://127.0.0.1:7897/")
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    monkeypatch.delenv("no_proxy", raising=False)
+
+    assert _proxy_for_url("https://api.deepseek.com/chat/completions") == ("http://127.0.0.1:7897/")
+
+
+def test_proxy_for_url_respects_no_proxy(monkeypatch) -> None:
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:7897/")
+    monkeypatch.setenv("NO_PROXY", "localhost,127.0.0.1")
+    monkeypatch.delenv("no_proxy", raising=False)
+
+    assert _proxy_for_url("http://localhost:8000/v1/chat/completions") is None

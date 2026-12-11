@@ -1,4 +1,5 @@
-from .session.session import LocalJSONLStorage, Session
+from .session.session import Session
+from .session.storage import LocalJSONLStorage
 
 __all__ = [
     "LocalJSONLStorage",
