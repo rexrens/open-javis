@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 
-from javis.agent.agent.agent import BaseReactAgent
+from javis.agent.agent.agent_v2 import BaseReactAgent
 
 
 @dataclass

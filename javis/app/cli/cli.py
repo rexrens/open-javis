@@ -11,10 +11,11 @@ import os
 from collections.abc import AsyncIterator
 from contextlib import AbstractContextManager
 from pathlib import Path
+from typing import Any
 
 from dotenv import load_dotenv
 
-from javis.agent.agent.agent import BaseReactAgent
+from javis.agent.agent.agent_v2 import BaseReactAgent
 from javis.agent.model.model import Model
 from javis.agent.model.openai.openai_chat import OpenAIChat
 from javis.agent.tools.base import ToolRegister
@@ -49,6 +50,38 @@ def _sync_status(ui: xli.UI[Context]) -> None:
     )
 
 
+def _format_turn_failure(reason_detail: dict[str, Any]) -> str:
+    failure = reason_detail.get("failure")
+    if isinstance(failure, dict):
+        message = failure.get("message")
+        if message:
+            kind = failure.get("kind")
+            suffix = f" ({kind})" if kind else ""
+            return f"Model request failed{suffix}: {message}"
+
+    message = reason_detail.get("error")
+    error_type = reason_detail.get("error_type")
+    if message:
+        suffix = f" ({error_type})" if error_type else ""
+        return f"Model request failed{suffix}: {message}"
+    return "Model request failed."
+
+
+def _turn_end_message(event: TurnEndEvent) -> str | None:
+    detail = event.reason_detail
+    if event.reason == "error":
+        return _format_turn_failure(detail)
+    if event.reason == "blocked":
+        if detail.get("reason") == "max_steps":
+            return "Turn blocked: maximum step count reached."
+        return "Turn blocked before the model completed a response."
+    if event.reason == "aborted":
+        return "Turn interrupted before the model completed a response."
+    if event.reason == "max_token":
+        return "Model reached the maximum token limit."
+    return None
+
+
 async def _render_turn(
     ui: xli.UI[Context],
     ctx: Context,
@@ -59,6 +92,7 @@ async def _render_turn(
     stream: AbstractContextManager[xli.Streaming] | None = None
     reasoning_parts: list[str] = []
     tool_cards: dict[str, xli.Cell] = {}
+    had_output = False
 
     def close_stream() -> None:
         nonlocal output, stream
@@ -70,6 +104,7 @@ async def _render_turn(
     try:
         async for event in events:
             if isinstance(event, TextDeltaEvent):
+                had_output = had_output or bool(event.text)
                 if output is None:
                     stream = ui.streaming("assistant")
                     output = stream.__enter__()
@@ -84,10 +119,12 @@ async def _render_turn(
 
             elif isinstance(event, ReasoningEndEvent):
                 if reasoning_parts:
+                    had_output = True
                     ui.reasoning("".join(reasoning_parts))
                 reasoning_parts = []
 
             elif isinstance(event, ToolCallStartEvent):
+                had_output = True
                 close_stream()
                 tool_cards[event.call_id] = ui.tool(
                     event.name or "tool",
@@ -96,6 +133,7 @@ async def _render_turn(
                 )
 
             elif isinstance(event, ToolCallResultEvent):
+                had_output = True
                 close_stream()
                 card = tool_cards.pop(event.call_id, None)
                 if card is None:
@@ -115,6 +153,11 @@ async def _render_turn(
             elif isinstance(event, TurnEndEvent):
                 close_stream()
                 _sync_status(ui)
+                message = _turn_end_message(event)
+                if message is not None:
+                    ui.message("system", message)
+                elif event.reason == "complete" and not had_output:
+                    ui.note("Model returned no content.")
     finally:
         close_stream()
 
@@ -151,8 +194,8 @@ def _build_model() -> Model:
     )
 
 
-def _create_default_tool() -> ToolRegister:
-    return ToolRegister(WorkspaceToolSet())
+def _create_default_tool(workspace: Path | str | None = None) -> ToolRegister:
+    return ToolRegister(WorkspaceToolSet(root=workspace))
 
 
 def _create_ui(
@@ -164,7 +207,7 @@ def _create_ui(
     cwd = (workspace or Path.cwd()).resolve()
     agent = BaseReactAgent(
         model=model or _build_model(),
-        tools=tools if tools is not None else _create_default_tool(),
+        tools=tools if tools is not None else _create_default_tool(cwd),
         workspace=cwd,
     )
     ui = xli.UI(
