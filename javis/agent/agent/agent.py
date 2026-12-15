@@ -281,12 +281,12 @@ class BaseReactAgent:
                                 
                                 self._push_event(ReasoningStartEvent(seq=1))
                                 reasoning_open = True
-                                self._push_event(
-                                    ReasoningDeltaEvent(
-                                    seq=1,
-                                    index=chunk.index,
-                                    text=chunk.text)
-                                )
+                            self._push_event(
+                                ReasoningDeltaEvent(
+                                seq=1,
+                                index=chunk.index,
+                                text=chunk.text)
+                            )
                         elif isinstance(chunk, TextDelta):
                             if reasoning_open:
                                 self._push_event(ReasoningEndEvent(seq=1))
