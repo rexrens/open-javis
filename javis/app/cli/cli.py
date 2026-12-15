@@ -15,7 +15,7 @@ from typing import Any
 
 from dotenv import load_dotenv
 
-from javis.agent.agent.agent_v2 import BaseReactAgent
+from javis.agent.agent.agent import BaseReactAgent
 from javis.agent.model.model import Model
 from javis.agent.model.openai.openai_chat import OpenAIChat
 from javis.agent.tools.base import ToolRegister
@@ -207,7 +207,7 @@ def _create_ui(
     cwd = (workspace or Path.cwd()).resolve()
     agent = BaseReactAgent(
         model=model or _build_model(),
-        tools=tools if tools is not None else _create_default_tool(cwd),
+        tools=tools or _create_default_tool(cwd),
         workspace=cwd,
     )
     ui = xli.UI(

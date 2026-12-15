@@ -9,10 +9,10 @@ from typing import Any
 import pytest
 from pydantic import BaseModel
 
-from javis.agent.agent.agent_v2 import (
+from javis.agent.agent.agent import (
     BaseReactAgent as BaseReactAgentV2,
 )
-from javis.agent.agent.agent_v2 import (
+from javis.agent.agent.agent import (
     _session_to_model_message,
 )
 from javis.agent.model.model import Model
@@ -45,7 +45,9 @@ from javis.agent.type import (
     ReasoningStartEvent,
     StepEndEvent,
     StepStartEvent,
+    TextBlock as SessionTextBlock,
     TextDeltaEvent,
+    ToolCallBlock as SessionToolCallBlock,
     ToolCallResultEvent,
     ToolCallStartEvent,
     TurnEndEvent,
@@ -390,6 +392,45 @@ async def test_run_turn_persists_assistant_and_tool_messages() -> None:
             ],
         ),
     ]
+
+
+@pytest.mark.asyncio
+async def test_assistant_message_event_uses_session_content_blocks() -> None:
+    model = ScriptedModel(
+        [
+            [
+                TextDelta(index=0, text="checking"),
+                ToolCallDelta(
+                    index=1,
+                    id="call_1",
+                    name="echo",
+                    arguments_delta='{"text":"hi"}',
+                ),
+                FinishChunk(reason=FinishReason(kind="tool_calls")),
+            ],
+            [
+                TextDelta(index=0, text="done"),
+                FinishChunk(reason=FinishReason(kind="stop")),
+            ],
+        ]
+    )
+    agent = BaseReactAgentV2(model=model, tools=ToolRegister(EchoTool()))
+
+    events = await _collect(agent.run("use echo"))
+
+    assistant_events = [
+        event for event in events if isinstance(event, AssistantMessageEvent)
+    ]
+    assert len(assistant_events) == 2
+    assert assistant_events[0].content == (
+        SessionTextBlock(text="checking"),
+        SessionToolCallBlock(
+            call_id="call_1",
+            name="echo",
+            arguments={"text": "hi"},
+        ),
+    )
+    assert assistant_events[1].content == (SessionTextBlock(text="done"),)
 
 
 @pytest.mark.asyncio
