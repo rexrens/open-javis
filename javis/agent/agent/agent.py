@@ -6,7 +6,7 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any, cast
 
-from javis.agent.context.session.session import Session
+from javis.agent.context.session import Session
 from javis.agent.model.model import Model
 from javis.agent.model.proto import (
     ContentBlock as ModelContentBlock,
@@ -132,6 +132,7 @@ class BaseReactAgent:
         self._event_index = 0
         self._task: asyncio.Task[None] | None = None
         self.max_steps = max_steps
+        # self._storage = LocalJSONLStorage(id="react", root=self._cwd)
 
     @property
     def turn(self) -> int:
