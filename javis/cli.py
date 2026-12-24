@@ -16,26 +16,23 @@ from pathlib import Path
 import typer
 
 from javis.app.app import run_cli_mode, run_tui_mode, run_web_mode
-from javis.session.workspace import initialize_workspace
+from javis.workspace.workspace import initialize_workspace
 
 app = typer.Typer(
-    name="javis",
-    help="javis: a minimal TUI for driving a custom agent.",
+    name="J.A.V.I.S",
+    help="javis: a minimal custom agent.",
     invoke_without_command=True,
     add_completion=False,
 )
 
+logger = logging.getLogger(__name__)
 @app.callback(invoke_without_command=True)
 def main(
     ctx: typer.Context,
-    print_mode: str | None = typer.Option(
-        None, "--print", "-p", help="Run a single prompt and exit"
-    ),
-    workspace: str | None = typer.Option(
-        None, "--workspace", help="Path to the javis workspace (defaults to ~/.javis)"
-    ),
+    print_mode: str | None = typer.Option(None, "--print", "-p", help="Run a single prompt and exit"),
+    workspace: str | None = typer.Option(None, "--workspace", help="Path to the javis workspace (defaults to ~/.javis)"),
     max_turns: int | None = typer.Option(None, "--max-turns", help="Override max turns"),
-    cwd: str = typer.Option(str(Path.cwd()), "--cwd", help="Working directory"),
+    cwd: str = typer.Option(str(Path.cwd()), "--cwd", help="Current Working directory"),
     verbose: bool = typer.Option(False, "--verbose", "-v", help="Enable debug logging"),
 ) -> None:
     """Launch javis or run a subcommand."""
@@ -65,7 +62,7 @@ def main(
     if print_mode is not None:
         print("Not implemented")
         
-    run_cli_mode(cwd_path)
+    run_cli_mode(cwd_path, workspace_root, max_turns)
 
 
 @app.command("tui")

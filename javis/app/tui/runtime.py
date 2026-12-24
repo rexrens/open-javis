@@ -46,7 +46,7 @@ from javis.cordis.registry import settle
 from javis.session.config import JavisConfig, ensure_default_composition
 from javis.session.session_storage import JavisSessionBackend
 from javis.session.state import AppState, AppStateStore
-from javis.session.workspace import initialize_workspace
+from javis.workspace.workspace import initialize_workspace
 
 log = logging.getLogger(__name__)
 

@@ -8,8 +8,8 @@ import pytest
 from pydantic import BaseModel
 
 from javis.agent.agent.agent import BaseReactAgent
-from javis.agent.context.session.session_bak import Session
-from javis.agent.context.session.storage import LocalJSONLStorage
+from javis.agent.context import Session
+from javis.agent.context import LocalJSONLStorage
 from javis.agent.model.model import Model
 from javis.agent.model.proto import (
     FinishChunk,

@@ -20,7 +20,7 @@ from uuid import uuid4
 
 from javis.contracts.messages import ConversationMessage, sanitize_conversation_messages
 from javis.contracts.usage import UsageSnapshot
-from javis.session.workspace import get_sessions_dir
+from javis.workspace.workspace import get_sessions_dir
 
 
 def _session_dir(workspace: str | Path | None = None) -> Path:

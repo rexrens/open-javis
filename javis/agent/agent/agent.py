@@ -6,7 +6,14 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any, cast
 
-from javis.agent.context.session import Session
+import hashlib
+import os
+import re
+import uuid
+from datetime import datetime, timezone
+
+from javis.agent.context import Session
+from javis.agent.context.local_jsonl_storage import LocalJSONLStorage
 from javis.agent.model.model import Model
 from javis.agent.model.proto import (
     ContentBlock as ModelContentBlock,
@@ -41,6 +48,97 @@ from javis.agent.type import (
 )
 
 
+
+
+# Claude Code 的规则：保留 [A-Za-z0-9]，其余每个 UTF-16 码元变一个 "-"
+_NON_ALNUM_RE = re.compile(r"[^A-Za-z0-9]")
+
+_MAX_NAME_LEN = 200
+
+_NO_CWD_DIR = "_no_cwd"
+
+def encode_project_name(cwd: str | Path) -> str:
+    """把工作目录路径编码成 Claude Code 风格的项目目录名。
+
+    规则对齐 Claude Code：
+      - 每个非 ASCII 字母/数字的字符 -> 一个 "-"
+      - 按 UTF-16 码元计数（非 BMP 字符会变成两个 "-"）
+      - 编码结果超过 200 字符时，截断到 200 并附加完整路径的哈希
+
+    注意：这是有损编码，不可逆。"-" 可能原本是 "/", ".", "_" 或字面 "-"。
+    """
+    path_str = os.fspath(cwd)
+
+    # Python 字符串按 code point 迭代，Claude 按 UTF-16 code unit。
+    # 对 BMP 内字符（绝大多数中文、日文、标点）两者一致；
+    # 对 emoji / 增补平面字符，UTF-16 是两个 code unit，这里显式展开。
+    encoded_chars: list[str] = []
+    for ch in path_str:
+        if ch.isascii() and ch.isalnum():
+            encoded_chars.append(ch)
+        else:
+            # 展开成 UTF-16 code units，每个非 alnum 都变 "-"
+            units = ch.encode("utf-16-le", "surrogatepass")
+            for i in range(0, len(units), 2):
+                # 对每个 code unit 判断：如果是 ASCII alnum 保留，否则 "-"
+                # 但非 ASCII 字符的 code unit 必然不是 ASCII alnum，所以全是 "-"
+                encoded_chars.append("-")
+
+    encoded = "".join(encoded_chars)
+
+    if len(encoded) > _MAX_NAME_LEN:
+        digest = hashlib.sha256(path_str.encode("utf-8")).hexdigest()[:8]
+        encoded = f"{encoded[:_MAX_NAME_LEN]}-{digest}"
+
+    return encoded
+
+
+def project_dir_name(cwd: str | Path | None) -> str:
+    """cwd → project 目录名；cwd 缺失时用哨兵目录。"""
+    if cwd is None:
+        return _NO_CWD_DIR
+
+    s = os.fspath(cwd).strip()
+    if not s:
+        return _NO_CWD_DIR
+
+    # 相对路径语义不稳（隐含依赖进程启动目录），拒绝
+    if not os.path.isabs(s):
+        raise ValueError(
+            f"cwd must be an absolute path, got {s!r}; "
+            "pass None for a session without a working directory"
+        )
+
+    return encode_project_name(s)
+
+def session_path(
+    cwd: str | Path | None,
+    root: str | Path,
+    *,
+    profile: str = "default",
+    parent_id: str | None = None,
+    now: datetime | None = None,
+) -> tuple[Path, str]:
+    now = now or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+
+    ts = now.strftime("%Y%m%dT%H%M%SZ")
+    rand = uuid.uuid4().hex[:8]
+
+    if parent_id:
+        parent_fp = hashlib.sha256(parent_id.encode("utf-8")).hexdigest()[:6]
+        sid = f"javis-{ts}-{rand}-f{parent_fp}"
+    else:
+        sid = f"javis-{ts}-{rand}"
+
+    path = (
+        Path(root)                     # ~/.javis
+        / profile                      # default
+        / "sessions"
+        / project_dir_name(cwd)        # 编码后的 cwd，或 "_no_cwd"
+    )
+    return path, sid
 def _session_to_model_message(
     history: list[dict[str, Any]],
     tools: list[dict[str, Any]],
@@ -107,14 +205,14 @@ class InboxBus:
 
 class BaseReactAgent:
     """A ReAct agent whose event stream is also its persisted session log."""
-
     def __init__(
         self,
         model: Model,
         tools: ToolRegister,
-        workspace: Path | str | None = None,
+        workspace: Path | str,
         persona: str = "default",
         max_steps: int = 50,
+        cwd: Path | str | None = None,
     ) -> None:
         if max_steps < 1:
             raise ValueError("max_steps must be at least 1")
@@ -122,7 +220,8 @@ class BaseReactAgent:
         self.tools = tools
         self.persona = persona
         self.tokens = 0
-        self._cwd = (Path.cwd() if workspace is None else Path(workspace)).expanduser().resolve()
+        self._cwd = cwd
+        self._workspace = workspace
         self._model = model
         self._tools = tools
         self._session = Session()
@@ -132,7 +231,11 @@ class BaseReactAgent:
         self._event_index = 0
         self._task: asyncio.Task[None] | None = None
         self.max_steps = max_steps
-        # self._storage = LocalJSONLStorage(id="react", root=self._cwd)
+
+        path, id = session_path(self._cwd, workspace)
+
+        print(f"session path: {path}, session id: {id}")
+        self._storage = LocalJSONLStorage(id=id, root=path)
 
     @property
     def turn(self) -> int:
@@ -155,6 +258,7 @@ class BaseReactAgent:
         """Publish an event to the event queue."""
         if self._event_queue :
             self._event_queue.put_nowait(event)
+            
     @staticmethod
     def _parse_tool_arguments(raw_arguments: str) -> dict[str, Any]:
         parsed = json.loads(raw_arguments or "{}")

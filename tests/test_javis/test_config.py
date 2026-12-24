@@ -16,7 +16,7 @@ from javis.session.config import (
     load_config,
     resolve_provider_and_model,
 )
-from javis.session.workspace import get_workspace_root
+from javis.workspace.workspace import get_workspace_root
 
 
 @pytest.fixture

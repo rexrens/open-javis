@@ -202,14 +202,17 @@ def _create_ui(
     *,
     model: Model | None = None,
     tools: ToolRegister | None = None,
-    workspace: Path | None = None,
+    workspace: str | Path,
+    cwd: Path | str | None = None,
 ) -> xli.UI[Context]:
-    cwd = (workspace or Path.cwd()).resolve()
+
     agent = BaseReactAgent(
         model=model or _build_model(),
         tools=tools or _create_default_tool(cwd),
-        workspace=cwd,
+        workspace = workspace,
+        cwd = cwd
     )
+
     ui = xli.UI(
         context=Context(
             agent=agent,
@@ -224,9 +227,8 @@ def _create_ui(
 
 
 
-def launch_cli(workspace: str) -> None:
-    ui = _create_ui(workspace=Path(workspace).resolve())
-
+def launch_cli(cwd : str|Path, workspace: str|Path , max_turns: int = 0) -> None:
+    ui = _create_ui(workspace=workspace, cwd = cwd)
     async def reply(prompt: str) -> None:
         ctx = ui.context
         await _render_turn(ui, ctx, ctx.agent.run(prompt))

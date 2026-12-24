@@ -20,7 +20,6 @@ class LocalJSONLStorage:
     def __init__(self, id: str, root: str | Path):
         self._id = id
         self._root = Path(root)
-
     def _path(self) -> Path:
         if not self._SESSION_ID_RE.fullmatch(self._id):
             raise ValueError(f"invalid session id: {self._id!r}")

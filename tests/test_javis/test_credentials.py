@@ -6,7 +6,7 @@ from __future__ import annotations
 import pytest
 
 from javis.session.credentials import env_var_name, parse_env_file, resolve_api_key
-from javis.session.workspace import get_workspace_root
+from javis.workspace.workspace import get_workspace_root
 
 
 @pytest.fixture

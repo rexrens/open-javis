@@ -19,7 +19,6 @@ Layer layout (entry → implementation):
 from __future__ import annotations
 from pathlib import Path
 
-
 async def run_tui_mode(
     *,
     cwd: str | None = None,
@@ -102,13 +101,13 @@ async def run_web_mode(
     )
 
 
-def run_cli_mode(cwd:str) -> None:
+def run_cli_mode(cwd: str |Path, workspace: str | Path, max_turns: int = 50) -> None:
     """
     运行CLImode
     """
     from javis.app.cli.cli import launch_cli
 
-    launch_cli(cwd)
+    launch_cli(cwd, workspace, max_turns)
 
 
 __all__ = ["run_cli_mode", "run_tui_mode", "run_web_mode"]

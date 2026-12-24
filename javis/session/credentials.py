@@ -14,7 +14,7 @@ import os
 import re
 from pathlib import Path
 
-from javis.session.workspace import find_project_javis_dir, get_workspace_root
+from javis.workspace.workspace import find_project_javis_dir, get_workspace_root
 
 log = logging.getLogger(__name__)
 
