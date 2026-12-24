@@ -14,7 +14,7 @@ from typer.testing import CliRunner
 
 import javis.app.cli.cli as cli_module
 from javis.agent.agent.agent import BaseReactAgent as LegacyBaseReactAgent
-from javis.agent.agent.agent_v2 import BaseReactAgent as BaseReactAgentV2
+from javis.agent.agent.agent import BaseReactAgent as BaseReactAgentV2
 from javis.agent.model.model import Model
 from javis.agent.model.openai.openai_chat import OpenAIChat
 from javis.agent.model.proto import FinishChunk, FinishReason, TextDelta

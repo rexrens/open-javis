@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from javis.agent.context.session.session import Session
+from javis.agent.context.session.session_bak import Session
 from javis.agent.context.session.storage import LocalJSONLStorage
 from javis.agent.type import (
     Message,
